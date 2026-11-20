@@ -379,6 +379,19 @@ func (m model) versionCache() config.VersionCache {
 	}
 }
 
+// installCfg is m.cfg as handed to the install pipeline (both its plan and
+// its steps): the same config with this session's cluster-version snapshot
+// attached as config.Config.ClusterBaseline, so each cluster-wide step can
+// fail instead of overwriting a version that changed on the cluster since
+// the operator loaded this menu (see clusterVersionConflict). Attached here
+// at launch rather than stored on m.cfg, since m.cfg is replaced wholesale
+// by several save/reload paths that would silently drop it.
+func (m model) installCfg() config.Config {
+	cfg := m.cfg
+	cfg.ClusterBaseline = m.cachedClusterVersions
+	return cfg
+}
+
 func (m model) Init() tea.Cmd {
 	cmds := []tea.Cmd{textinput.Blink, fetchK3sVersionsCmd(), fetchAileronVersionsCmd(), detectStabilizerCmd(), fetchServiceStatusesCmd(m.cfg), fetchHostStatsCmd(m.cfg, m.prevCPUSample), tickServiceStatusCmd(), tickServiceStatusRenderCmd(), checkSelfUpdateAvailableCmd(), checkOSUpdateAvailableCmd(), fetchClusterComponentVersionsCmd()}
 	if m.current == screenPasswordCheck {

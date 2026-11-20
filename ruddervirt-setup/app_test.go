@@ -9,7 +9,9 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"ruddervirt-setup/internal/config"
+	execpkg "ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/exec/exectest"
+	"ruddervirt-setup/internal/installsteps"
 	"ruddervirt-setup/internal/password"
 	"ruddervirt-setup/internal/power"
 	"ruddervirt-setup/internal/stabilizer/settings"
@@ -745,5 +747,79 @@ func TestFinalizePasswordChangeRejectsALockThatDidNotTake(t *testing.T) {
 	}
 	if done.cfg.System.RootLocked {
 		t.Error("cfg.System.RootLocked = true for a lock that did not take, want false")
+	}
+}
+
+// TestInstallCfgAttachesClusterBaseline: the install pipeline only sees the
+// session's cluster-version snapshot through installCfg, and must not
+// mutate m.cfg doing it (m.cfg is what gets saved).
+func TestInstallCfgAttachesClusterBaseline(t *testing.T) {
+	m := model{cfg: config.DefaultConfig(), cachedClusterVersions: map[string]string{"versions.multus": "v4.3.118"}}
+	if got := m.installCfg().ClusterBaseline["versions.multus"]; got != "v4.3.118" {
+		t.Errorf("installCfg().ClusterBaseline[multus] = %q, want the session snapshot v4.3.118", got)
+	}
+	if m.cfg.ClusterBaseline != nil {
+		t.Errorf("m.cfg.ClusterBaseline = %v, want nil - installCfg must not write it back", m.cfg.ClusterBaseline)
+	}
+}
+
+// TestEscAbortsRunningInstall wires pipeline.Model.HandleEsc into the root
+// model: on a running install, Esc arms, another key disarms, Esc twice
+// aborts the step - instead of Esc being swallowed with no way out.
+func TestEscAbortsRunningInstall(t *testing.T) {
+	t.Cleanup(execpkg.BeginSteps)
+	hung := installsteps.Step{Label: "hung", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
+		<-execpkg.StepContext().Done()
+		ch <- installsteps.StepDoneMsg{Label: "hung", Err: execpkg.ErrAborted}
+	}}
+	pl, cmd := pipeline.New([]installsteps.Step{hung}, config.Config{})
+	m := model{current: screenInstall}
+	m.install.Pipeline = pl
+
+	press := func(k tea.KeyMsg) {
+		next, _ := m.Update(k)
+		m = next.(model)
+	}
+	press(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.install.Pipeline.AbortArmed || execpkg.Aborted() {
+		t.Fatal("first Esc should only arm the abort")
+	}
+	press(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	if m.install.Pipeline.AbortArmed {
+		t.Fatal("a non-Esc key should disarm the abort")
+	}
+	press(tea.KeyMsg{Type: tea.KeyEsc})
+	press(tea.KeyMsg{Type: tea.KeyEsc})
+	if !execpkg.Aborted() || !m.install.Pipeline.Aborting {
+		t.Fatal("Esc twice should abort the running step")
+	}
+	if m.current != screenInstall {
+		t.Fatalf("current = %v, want to stay on screenInstall until the step ends", m.current)
+	}
+	next, _ := m.Update(cmd())
+	m = next.(model)
+	if !m.install.Pipeline.Failed || !m.install.Pipeline.Aborted {
+		t.Fatalf("Failed=%v Aborted=%v, want the install ended by the abort", m.install.Pipeline.Failed, m.install.Pipeline.Aborted)
+	}
+}
+
+// TestCtrlCAbortsRunningStepBeforeQuitting: Ctrl+C mid-step must abort the
+// step's commands (main then waits for them) rather than quitting and
+// leaving them running orphaned.
+func TestCtrlCAbortsRunningStepBeforeQuitting(t *testing.T) {
+	t.Cleanup(execpkg.BeginSteps)
+	hung := installsteps.Step{Label: "hung", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
+		<-execpkg.StepContext().Done()
+		ch <- installsteps.StepDoneMsg{Label: "hung", Err: execpkg.ErrAborted}
+	}}
+	pl, cmd := pipeline.New([]installsteps.Step{hung}, config.Config{})
+	t.Cleanup(func() { cmd() }) // let the step goroutine finish
+	m := model{current: screenInstall}
+	m.install.Pipeline = pl
+	if _, quit := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); quit == nil {
+		t.Fatal("Ctrl+C returned no command, want tea.Quit")
+	}
+	if !execpkg.Aborted() {
+		t.Fatal("Ctrl+C mid-step should abort the running step's commands")
 	}
 }

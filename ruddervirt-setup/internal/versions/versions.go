@@ -109,8 +109,11 @@ func SupportedVersionsAtLeast(all []string, floor string) []string {
 // treating an empty string as "unknown" (so the other wins) and a
 // non-parseable tag as "keep a". It exists so a *configured* version and a
 // version read back from the live cluster can be reconciled by one rule
-// everywhere - the Update screen's picker floor, the version persisted into
-// this node's config, and the version an install step actually applies.
+// everywhere - the Update screen's picker floor and the version persisted
+// into this node's config. The install steps deliberately don't use it to
+// pick a version: they apply what's configured, and fail rather than
+// silently adopt the cluster's version when the two disagree in a way the
+// operator didn't see (see package main's clusterVersionConflict).
 //
 // Monotonic by construction, which is what makes that reconciliation safe
 // on a multi-node cluster: it can raise a node's stale configured version

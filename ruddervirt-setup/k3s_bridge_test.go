@@ -83,7 +83,7 @@ func TestSkipWhenJoiningIsANoOpWithoutAJoinTarget(t *testing.T) {
 		t.Skipf("%s exists on this host: the no-config branch isn't reachable", k3s.ClusterConfigPath)
 	}
 	ch := make(chan installsteps.StepMsg, 8)
-	if skipWhenJoining("Applying manifests", prepareK3sStepKeys, config.Config{}, ch) {
+	if skipWhenJoining("Applying manifests", prepareK3sStepKeys, config.Config{}, nil, ch) {
 		t.Fatal("skipWhenJoining() = true, want false with no cluster to join")
 	}
 	if lines := drainStrings(ch); len(lines) != 0 {
@@ -125,7 +125,7 @@ func TestJoinPlanHelpersOnAJoiningNode(t *testing.T) {
 	}
 
 	ch := make(chan installsteps.StepMsg, 8)
-	if !skipWhenJoining("Applying manifests", prepareK3sStepKeys, config.Config{}, ch) {
+	if !skipWhenJoining("Applying manifests", prepareK3sStepKeys, config.Config{}, nil, ch) {
 		t.Fatal("skipWhenJoining() = false, want true on a joining node")
 	}
 	lines := drainStrings(ch)
@@ -365,6 +365,15 @@ func TestClusterUpgradePending(t *testing.T) {
 			wantName: "multus",
 		},
 		{
+			// The regression: a node whose config predates an upgrade
+			// applied elsewhere used to count "different" as "pending" and
+			// roll the cluster back.
+			name: "cluster is AHEAD of this node's stale config - not an upgrade",
+			live: map[string]string{"versions.multus": "v4.4.0"},
+			keys: prepareK3sStepKeys,
+			want: false,
+		},
+		{
 			name: "unknown is never pending - a failed probe must not re-apply",
 			live: map[string]string{},
 			keys: prepareK3sStepKeys,
@@ -453,6 +462,77 @@ func TestDesiredClusterVersionMatchesWhatTheStepsApply(t *testing.T) {
 	for _, key := range config.ClusterScopedVersionFields {
 		if desiredClusterVersion(config.DefaultConfig(), key) == "" {
 			t.Errorf("config.ClusterScopedVersionFields names %q but desiredClusterVersion has no case for it", key)
+		}
+	}
+}
+
+// TestClusterVersionConflict covers the pre-write check every cluster-wide
+// step runs: fail when the cluster moved off what this session saw
+// (another node upgraded mid-session), fall back to "never downgrade" when
+// the session never saw a version, and never block on unknowns or on a
+// component that already matches.
+func TestClusterVersionConflict(t *testing.T) {
+	base := config.DefaultConfig()
+	base.Versions.Multus = "v4.4.0" // what this node is about to apply
+	keys := []string{"versions.multus"}
+
+	cases := []struct {
+		name     string
+		baseline map[string]string
+		live     map[string]string
+		wantErr  string // substring; "" means no error
+	}{
+		{
+			name:     "cluster unchanged since session start - this node's upgrade proceeds",
+			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			live:     map[string]string{"versions.multus": "v4.3.118"},
+		},
+		{
+			name:     "another node upgraded mid-session - fail",
+			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			live:     map[string]string{"versions.multus": "v4.3.200"},
+			wantErr:  "changed on the cluster while this session was open (v4.3.118 -> v4.3.200)",
+		},
+		{
+			name:     "another node moved past this node's pick mid-session - fail",
+			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			live:     map[string]string{"versions.multus": "v4.5.0"},
+			wantErr:  "changed on the cluster",
+		},
+		{
+			name:     "cluster already runs exactly what this node applies - re-run / same pick, no conflict",
+			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			live:     map[string]string{"versions.multus": "v4.4.0"},
+		},
+		{
+			name:    "no baseline, cluster newer - refuse the downgrade",
+			live:    map[string]string{"versions.multus": "v4.5.0"},
+			wantErr: "refusing to downgrade",
+		},
+		{
+			name: "no baseline, cluster older - a real upgrade, proceed",
+			live: map[string]string{"versions.multus": "v4.3.118"},
+		},
+		{
+			name:     "probe failed / not installed yet - unknown never blocks",
+			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			live:     map[string]string{},
+		},
+		{
+			name:     "other components' changes don't fail this step",
+			baseline: map[string]string{"versions.kubevirt": "v1.9.1"},
+			live:     map[string]string{"versions.kubevirt": "v1.10.0", "versions.multus": "v4.4.0"},
+		},
+	}
+	for _, c := range cases {
+		cfg := base
+		cfg.ClusterBaseline = c.baseline
+		err := clusterVersionConflict(cfg, c.live, keys...)
+		switch {
+		case c.wantErr == "" && err != nil:
+			t.Errorf("%s: clusterVersionConflict() = %v, want nil", c.name, err)
+		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
+			t.Errorf("%s: clusterVersionConflict() = %v, want an error containing %q", c.name, err, c.wantErr)
 		}
 	}
 }

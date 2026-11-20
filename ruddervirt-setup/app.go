@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"ruddervirt-setup/internal/config"
+	execpkg "ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/hostname"
 	"ruddervirt-setup/internal/network"
 	"ruddervirt-setup/internal/osupdate"
@@ -28,7 +29,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
 		m.settings.Scroll = clampScroll(m.settings.Scroll, m.settings.ScrollCursor(m.cfg, m.cachedStabilizerDetected), m.settingsVisibleRows())
-		m.update.Scroll = clampScroll(m.update.Scroll, m.update.ScrollCursor(), m.settingsVisibleRows())
+		m.update.Scroll = clampScroll(m.update.Scroll, m.update.ScrollCursor(), m.updateVisibleRows())
 		return m, nil
 
 	case k3sVersionsFetchedMsg:
@@ -129,7 +130,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Only the install pipeline is left once every other screen
 			// is ruled out - at most one pipeline runs at a time.
 			var cmd tea.Cmd
-			m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.cfg)
+			m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.installCfg())
 			return m, cmd
 		}
 
@@ -219,7 +220,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Only the install pipeline is left once every other screen is
 		// ruled out - at most one pipeline runs at a time.
 		var cmd tea.Cmd
-		m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.cfg)
+		m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.installCfg())
 		return m, cmd
 
 	case aileronReadyCheckMsg:
@@ -396,9 +397,22 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		// Any key other than Esc cancels an armed-but-unconfirmed abort -
+		// see pipeline.Model.HandleEsc.
+		if p := m.runningPipeline(); p != nil && p.AbortArmed && msg.Type != tea.KeyEsc {
+			*p = p.Disarm()
+		}
+
 		switch msg.Type {
 
 		case tea.KeyCtrlC:
+			if m.runningPipeline() != nil {
+				// Quitting mid-step must not leave its command running,
+				// orphaned, after this process exits: abort it first, and
+				// main waits for the SIGTERMed commands to exit before
+				// returning (execpkg.WaitForAbortedCommands).
+				execpkg.AbortSteps()
+			}
 			return m, tea.Quit
 
 		case tea.KeyCtrlS:
@@ -422,6 +436,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case tea.KeyEsc:
+			// A running pipeline used to swallow Esc outright, leaving no way
+			// out of a hung step short of killing the session. Now Esc arms,
+			// then performs, an abort (and a third press abandons a step that
+			// won't stop) - see pipeline.Model.HandleEsc. Once it ends, the
+			// screen's usual "failed - press Esc to return" handling below
+			// takes over.
+			if p := m.runningPipeline(); p != nil {
+				*p = p.HandleEsc()
+				return m, nil
+			}
 			if m.current == screenInstall && !m.install.Pipeline.Done && !m.install.Pipeline.Failed {
 				return m, nil
 			}
@@ -609,7 +633,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenUpdateVersions {
-				m.update = m.update.Up(m.settingsVisibleRows())
+				m.update = m.update.Up(m.updateVisibleRows())
 				return m, nil
 			}
 			if m.current == screenMenu {
@@ -628,7 +652,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenUpdateVersions {
-				m.update = m.update.Down(m.settingsVisibleRows())
+				m.update = m.update.Down(m.updateVisibleRows())
 				return m, nil
 			}
 			if m.current == screenMenu {
@@ -637,6 +661,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.current == screenPowerOptions {
 				m.power = m.power.Down()
+				return m, nil
+			}
+
+		case tea.KeyLeft, tea.KeyRight:
+			// ←/→ switch the Update screen between its "This machine" and
+			// "Cluster" columns. Other screens don't use them, so they fall
+			// through untouched (e.g. into a focused text input).
+			if m.current == screenUpdateVersions {
+				if msg.Type == tea.KeyLeft {
+					m.update = m.update.Left(m.updateVisibleRows())
+				} else {
+					m.update = m.update.Right(m.updateVisibleRows())
+				}
 				return m, nil
 			}
 
@@ -763,7 +800,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if strings.EqualFold(strings.TrimSpace(m.install.ConfirmInput.Value()), "yes") {
 					m.current = screenInstall
 					m.install.ConfirmInput.Blur()
-					pl, cmd := pipeline.New(installSteps, m.cfg)
+					pl, cmd := pipeline.New(installSteps, m.installCfg())
 					m.install.Pipeline = pl
 					return m, cmd
 				}
@@ -830,7 +867,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.current = screenInstallPlanning
 					m.installConfirmOrigin = screenSettings
 					m.install.PlanLines = nil
-					return m, computeInstallPlanCmd(m.cfg)
+					return m, computeInstallPlanCmd(m.installCfg())
 				}
 				row := rows[m.settings.Cursor]
 				if row.IsStabilizerAction {
@@ -1029,7 +1066,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.current = screenInstallPlanning
 					m.installConfirmOrigin = screenUpdateVersions
 					m.install.PlanLines = nil
-					return m, computeInstallPlanCmd(m.cfg)
+					return m, computeInstallPlanCmd(m.installCfg())
 				}
 				row := rows[m.update.Cursor]
 				if row.IsSelfUpdate {
@@ -1319,4 +1356,32 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// runningPipeline returns the current screen's step pipeline if it has a
+// step in flight, nil otherwise - the one place that knows which screen
+// owns which pipeline, for the Esc-to-abort and Ctrl+C handling above.
+// Returns a pointer into m so callers can update the pipeline in place.
+func (m *model) runningPipeline() *pipeline.Model {
+	var p *pipeline.Model
+	switch m.current {
+	case screenInstall:
+		p = &m.install.Pipeline
+	case screenUpdate:
+		p = &m.update.Pipeline
+	case screenOSUpdate:
+		p = &m.osUpdate.Pipeline
+	case screenPowerApply:
+		p = &m.power.Pipeline
+	case screenStabilizerAdopt:
+		p = &m.stabilizerAdopt.Pipeline
+	case screenStabilizerSettingsApply:
+		p = &m.stabilizerSettings.Pipeline
+	case screenStabilizerVersionApply:
+		p = &m.stabilizerVersion.Pipeline
+	}
+	if p == nil || !p.Running() {
+		return nil
+	}
+	return p
 }

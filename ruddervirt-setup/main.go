@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -52,6 +53,12 @@ func main() {
 
 		p := tea.NewProgram(im, opts...)
 		m, err := p.Run()
+		// Ctrl+C mid-step aborted it (see app.go's tea.KeyCtrlC): give the
+		// SIGTERMed commands time to actually exit, so leaving the menu
+		// never leaves an install command running orphaned behind it.
+		if execpkg.Aborted() && !execpkg.WaitForAbortedCommands(15*time.Second) {
+			fmt.Println("Warning: a step command didn't stop within 15s and may still be running.")
+		}
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
 			os.Exit(1)

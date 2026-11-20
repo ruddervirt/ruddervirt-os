@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -140,9 +141,9 @@ func desiredClusterVersion(cfg config.Config, key string) string {
 	return ""
 }
 
-// clusterUpgradePending reports whether the live cluster runs a different
-// version than this node would apply for any of keys, naming the first
-// component that differs.
+// clusterUpgradePending reports whether this node would apply a NEWER
+// version than the live cluster runs for any of keys, naming the first such
+// component.
 //
 // This is what lets a cluster-wide upgrade be driven from any control-plane
 // node while a plain join install still skips the cluster-wide steps: those
@@ -157,18 +158,91 @@ func desiredClusterVersion(cfg config.Config, key string) string {
 // installed by definition, so an empty answer means the probe failed, and
 // re-applying the CNI or the KubeVirt CR to a live production cluster on the
 // strength of a failed probe is exactly the wrong call. Positive evidence of
-// a difference only.
+// an upgrade only: a desired version OLDER than the cluster's is a stale
+// config, never an upgrade - counting mere difference is what used to make
+// a joining node announce "cluster-wide upgrade" and roll the cluster back
+// (clusterVersionConflict refuses that case outright before this is asked).
+// Versions that don't parse as semver are likewise not evidence.
 func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...string) (string, bool) {
 	for _, key := range keys {
 		running := live[key]
 		if running == "" {
 			continue
 		}
-		if desired := desiredClusterVersion(cfg, key); desired != "" && desired != running {
+		desired := desiredClusterVersion(cfg, key)
+		if cmp, ok := versionspkg.CompareSemver(desired, running); ok && cmp > 0 {
 			return fmt.Sprintf("%s %s -> %s", strings.TrimPrefix(key, "versions."), running, desired), true
 		}
 	}
 	return "", false
+}
+
+// clusterVersionConflict is the last check before a cluster-wide step
+// writes anything: it compares what the live cluster runs NOW (live, probed
+// by the caller immediately beforehand) against both what this node is
+// about to apply and what this session saw when it started
+// (cfg.ClusterBaseline). Returns a non-nil error, naming the component, when
+// applying would clobber someone else's change:
+//
+//   - running == desired: nothing to do for this component, never a
+//     conflict - including a re-run of Apply after this session's own
+//     upgrade, and another node having applied the very same version.
+//   - the session saw a version and the cluster has since moved off it:
+//     another node (or a remote upgrade) changed it mid-session. Fail rather
+//     than overwrite, whichever direction it moved - the operator picked
+//     their versions against a cluster that no longer exists.
+//   - the session never learned this version (startup probe failed, e.g.
+//     no cached sudo yet): no baseline to compare, so fall back to refusing
+//     only a downgrade.
+//
+// Unknowns stay non-blocking, same as clusterUpgradePending: an empty live
+// value (probe failed, component not installed yet - a fresh install) is
+// no evidence of a change, so it never fails the step.
+func clusterVersionConflict(cfg config.Config, live map[string]string, keys ...string) error {
+	for _, key := range keys {
+		running := live[key]
+		desired := desiredClusterVersion(cfg, key)
+		if running == "" || desired == "" || running == desired {
+			continue
+		}
+		name := strings.TrimPrefix(key, "versions.")
+		if seen := cfg.ClusterBaseline[key]; seen != "" {
+			if seen != running {
+				return fmt.Errorf("%s changed on the cluster while this session was open (%s -> %s), likely upgraded from another node - aborting before applying %s %s; restart ruddervirt-setup to load the cluster's current versions and try again",
+					name, seen, running, name, desired)
+			}
+			continue
+		}
+		if cmp, ok := versionspkg.CompareSemver(desired, running); ok && cmp < 0 {
+			return fmt.Errorf("%s: the cluster runs %s, newer than this node's %s - refusing to downgrade; restart ruddervirt-setup to load the cluster's current versions and try again",
+				name, running, desired)
+		}
+	}
+	return nil
+}
+
+// guardedClusterKeys drops versions.aileron from keys when a "stabilizer"
+// HelmChart owns Aileron: PrepareK3sStep never applies it then, so this
+// node's configured Aileron version is irrelevant and must not fail the step.
+func guardedClusterKeys(keys []string) []string {
+	if !slices.Contains(keys, "versions.aileron") || !stabilizerChartPresent() {
+		return keys
+	}
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if k != "versions.aileron" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// checkClusterVersions probes the live cluster and runs
+// clusterVersionConflict for keys, returning the probe result so the caller
+// can reuse it (skipWhenJoining) instead of asking the cluster twice.
+func checkClusterVersions(cfg config.Config, keys []string) (map[string]string, error) {
+	live := clusterComponentVersionsByFieldKey(status.FetchClusterComponentVersions(kubectlBinPath))
+	return live, clusterVersionConflict(cfg, live, guardedClusterKeys(keys)...)
 }
 
 // skipWhenJoining announces and completes label's step when this node is
@@ -181,12 +255,11 @@ func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...st
 // a live cluster for no reason; re-applying them when a version really does
 // differ is the upgrade the operator asked for, and is legitimate from any
 // control-plane node.
-func skipWhenJoining(label string, keys []string, cfg config.Config, ch chan<- installsteps.StepMsg) bool {
+func skipWhenJoining(label string, keys []string, cfg config.Config, live map[string]string, ch chan<- installsteps.StepMsg) bool {
 	server := joiningCluster()
 	if server == "" {
 		return false
 	}
-	live := clusterComponentVersionsByFieldKey(status.FetchClusterComponentVersions(kubectlBinPath))
 	if pending, ok := clusterUpgradePending(cfg, live, keys...); ok {
 		ch <- stepOutputMsg(fmt.Sprintf(
 			"Joining the existing cluster at %s, but %s is a cluster-wide upgrade - applying it from this node", server, pending))
@@ -222,10 +295,26 @@ func planJoinSkip(cfg config.Config, keys ...string) (string, bool) {
 	return "skip - joining the existing cluster at " + server + ", which already runs these versions", true
 }
 
-// planApplyKubeOvn deliberately never touches a live cluster, same
-// reasoning as planApplyManifests below.
+// planClusterConflict previews checkClusterVersions for a cluster-wide
+// step's plan line, so a version that moved since this session started
+// shows up as "will fail" before the operator types "yes" rather than only
+// once the step runs. Same bounded, non-interactive probe planJoinSkip
+// already makes; an unreachable cluster just previews as no conflict.
+func planClusterConflict(cfg config.Config, keys ...string) (string, bool) {
+	if _, err := checkClusterVersions(cfg, keys); err != nil {
+		return "will fail - " + err.Error(), true
+	}
+	return "", false
+}
+
+// planApplyKubeOvn never applies anything to a live cluster, same
+// reasoning as planApplyManifests below - it only reads, for
+// planClusterConflict.
 func planApplyKubeOvn(cfg config.Config) string {
 	if line, ok := planConfigReadProblem(); ok {
+		return line
+	}
+	if line, ok := planClusterConflict(cfg, "versions.kubeovn"); ok {
 		return line
 	}
 	if server := k3s.NodeMembership(os.ReadFile).JoinServer; server != "" {
@@ -273,6 +362,10 @@ func applyKubeOvnStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 		ch <- stepOutputMsg(fmt.Sprintf(
 			"Joining the existing cluster at %s - applying kube-ovn so this node is labeled kube-ovn/role=master and joins ovn-central's raft", server))
 	}
+	if _, err := checkClusterVersions(cfg, []string{"versions.kubeovn"}); err != nil {
+		ch <- stepDoneMsg{Label: label, Err: err}
+		return
+	}
 	kubeOvnVersion := resolveKubeOvnVersion(cfg)
 	err := k3s.ApplyKubeOvnStep(ch, wrapStepOutput, config.WritePrivileged, cfg.Network.PodCIDR, cfg.Network.SvcCIDR, kubeOvnVersion)
 	ch <- stepDoneMsg{Label: label, Err: err}
@@ -280,7 +373,12 @@ func applyKubeOvnStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 
 func prepareK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Applying manifests"
-	if skipWhenJoining(label, prepareK3sStepKeys, cfg, ch) {
+	live, err := checkClusterVersions(cfg, prepareK3sStepKeys)
+	if err != nil {
+		ch <- stepDoneMsg{Label: label, Err: err}
+		return
+	}
+	if skipWhenJoining(label, prepareK3sStepKeys, cfg, live, ch) {
 		return
 	}
 
@@ -289,7 +387,7 @@ func prepareK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	kubevirtVersion := resolveKubeVirtVersion(cfg)
 	cdiVersion := resolveCDIVersion(cfg)
 
-	err := k3s.PrepareK3sStep(
+	err = k3s.PrepareK3sStep(
 		ch, wrapStepOutput, config.WritePrivileged,
 		cfg.Storage.Engine, cfg.System.AileronUIEnabled, aileronVersion, multusVersion,
 		kubevirtVersion, cdiVersion,
@@ -306,6 +404,9 @@ func prepareK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 // decision, unlike those, is predictable from local markers alone (same as
 // planKubeVirtCDIDownload), so it's called out explicitly here.
 func planApplyManifests(cfg config.Config) string {
+	if line, ok := planClusterConflict(cfg, prepareK3sStepKeys...); ok {
+		return line
+	}
 	if line, ok := planJoinSkip(cfg, prepareK3sStepKeys...); ok {
 		return line
 	}

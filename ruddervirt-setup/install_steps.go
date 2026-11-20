@@ -86,8 +86,15 @@ func downloadAndUntar(url, destDir string) error {
 		destDir = realDest
 	}
 
-	resp, err := http.Get(url)
+	req, err := http.NewRequestWithContext(execpkg.StepContext(), http.MethodGet, url, nil)
 	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if execpkg.Aborted() {
+			return execpkg.ErrAborted
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -406,7 +413,10 @@ func waitForServicesReadyStep(cfg config.Config, ch chan<- installsteps.StepMsg)
 			ch <- stepDoneMsg{Label: label, Err: fmt.Errorf("timed out waiting for: %s", notReadySummary(statuses))}
 			return
 		}
-		time.Sleep(5 * time.Second)
+		if err := execpkg.SleepStep(5 * time.Second); err != nil {
+			ch <- stepDoneMsg{Label: label, Err: err}
+			return
+		}
 	}
 }
 

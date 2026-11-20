@@ -219,9 +219,20 @@ func InstallK3sStep(version string, ch chan<- exec.StepMsg, wrap func(line strin
 // DownloadFile downloads url to destPath, overwriting it. Exported:
 // package main's selfupdate flow (update.go) reuses this for its own
 // checksum-verified download.
+//
+// Runs under exec.StepContext, so an aborted pipeline stops the transfer
+// mid-stream (callers download to a temp path and only mv it into place on
+// success, so an aborted download never leaves a partial binary behind).
 func DownloadFile(url, destPath string) error {
-	resp, err := http.Get(url)
+	req, err := http.NewRequestWithContext(exec.StepContext(), http.MethodGet, url, nil)
 	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if exec.Aborted() {
+			return exec.ErrAborted
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -233,7 +244,9 @@ func DownloadFile(url, destPath string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
+	if _, err = io.Copy(f, resp.Body); err != nil && exec.Aborted() {
+		return exec.ErrAborted
+	}
 	return err
 }
 
@@ -276,7 +289,9 @@ func PollUntil(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, msg 
 		if check() {
 			return nil
 		}
-		time.Sleep(interval)
+		if err := exec.SleepStep(interval); err != nil {
+			return err
+		}
 	}
 	return fmt.Errorf("timed out %s", msg)
 }

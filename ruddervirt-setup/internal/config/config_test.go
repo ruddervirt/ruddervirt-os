@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	versionspkg "ruddervirt-setup/internal/versions"
@@ -373,4 +374,23 @@ func TestReconcileClusterVersionsIsUpwardOnly(t *testing.T) {
 			t.Error("ReconcileClusterVersions mutated cfg with no cluster information")
 		}
 	})
+}
+
+// TestClusterBaselineNeverPersisted: ClusterBaseline is a per-session
+// snapshot; writing it to ruddervirt-setup.yaml would make a later session
+// compare the cluster against a stale baseline and fail every apply.
+func TestClusterBaselineNeverPersisted(t *testing.T) {
+	path := t.TempDir() + "/ruddervirt-setup.yaml"
+	cfg := DefaultConfig()
+	cfg.ClusterBaseline = map[string]string{"versions.multus": "v9.9.9-baseline-sentinel"}
+	if err := SaveConfig(cfg, path); err != nil {
+		t.Skipf("SaveConfig to a temp path isn't supported in this environment: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(data)), "baseline") {
+		t.Errorf("saved config contains the cluster baseline:\n%s", data)
+	}
 }

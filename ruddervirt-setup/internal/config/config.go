@@ -90,6 +90,19 @@ type Config struct {
 	Versions   VersionsConfig        `yaml:"versions"`
 	Storage    StorageConfig         `yaml:"storage"`
 	Stabilizer StabilizerConfig      `yaml:"stabilizer"`
+
+	// ClusterBaseline is runtime-only, never saved: the cluster-scoped
+	// versions (keyed like VersionCache.ClusterVersions) that this session
+	// read from the live cluster when it started - i.e. what the operator
+	// was looking at when they picked versions and pressed Apply. Package
+	// main attaches it to the cfg it hands the install pipeline (see
+	// model.installCfg), and each cluster-wide step re-probes the cluster
+	// right before writing and aborts if a component moved off this
+	// baseline (see clusterVersionConflict in k3s_bridge.go): an upgrade
+	// driven from another node mid-session fails this apply instead of being
+	// silently overwritten. nil/absent key means the session never learned
+	// that version, which falls back to a plain "never downgrade" check.
+	ClusterBaseline map[string]string `yaml:"-"`
 }
 
 func DefaultConfig() Config {

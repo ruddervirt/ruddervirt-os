@@ -4,11 +4,13 @@ package screens
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
 
 	"ruddervirt-setup/internal/config"
 	"ruddervirt-setup/internal/installsteps"
@@ -183,6 +185,150 @@ func TestUpdateRows(t *testing.T) {
 	}
 }
 
+// TestUpdateRowsGroupsLocalBeforeCluster confirms UpdateRows puts every
+// this-machine row (ruddervirt-setup, OS, k3s) ahead of every cluster-scoped
+// one, that the cluster group is exactly config.ClusterScopedVersionFields,
+// and that each group is contiguous - UpdateColumns and the column
+// navigation both rely on it.
+func TestUpdateRowsGroupsLocalBeforeCluster(t *testing.T) {
+	rows := UpdateRows()
+	var local, cluster []string
+	seenCluster := false
+	for _, r := range rows {
+		key := r.Field.Key
+		switch {
+		case r.IsSelfUpdate:
+			key = "self"
+		case r.IsOSUpdate:
+			key = "os"
+		}
+		if r.ClusterScoped() {
+			seenCluster = true
+			cluster = append(cluster, key)
+			if r.UpdateSection() != UpdateSectionCluster {
+				t.Errorf("row %q UpdateSection() = %q, want %q", key, r.UpdateSection(), UpdateSectionCluster)
+			}
+			continue
+		}
+		if seenCluster {
+			t.Errorf("local row %q comes after a cluster row - groups must be contiguous", key)
+		}
+		local = append(local, key)
+	}
+	if want := []string{"self", "os", "versions.k3s"}; !slices.Equal(local, want) {
+		t.Errorf("local rows = %v, want %v", local, want)
+	}
+	if !slices.Equal(cluster, config.ClusterScopedVersionFields) {
+		t.Errorf("cluster rows = %v, want config.ClusterScopedVersionFields %v", cluster, config.ClusterScopedVersionFields)
+	}
+}
+
+// TestUpdateModelViewVersionsSectionHeadings confirms the two columns
+// render side by side - both headings on one line, "This machine" left of
+// "Cluster" - with k3s in the left column and kube-ovn in the right.
+func TestUpdateModelViewVersionsSectionHeadings(t *testing.T) {
+	out := UpdateModel{}.ViewVersions(UpdateViewParams{
+		Cfg:         config.DefaultConfig(),
+		TermWidth:   120,
+		VisibleRows: 20,
+	})
+	var headingLine string
+	col := func(sub string) int {
+		for _, l := range strings.Split(out, "\n") {
+			if i := strings.Index(l, sub); i >= 0 {
+				if strings.Contains(sub, UpdateSectionLocal) {
+					headingLine = l
+				}
+				return runewidth.StringWidth(stripANSI(l[:i]))
+			}
+		}
+		t.Fatalf("%q not found in rendered output:\n%s", sub, out)
+		return -1
+	}
+	localCol, clusterCol := col(UpdateSectionLocal), col(UpdateSectionCluster)
+	if !strings.Contains(headingLine, UpdateSectionCluster) {
+		t.Errorf("headings not on one line - want the columns side by side:\n%s", out)
+	}
+	if localCol >= clusterCol {
+		t.Errorf("%q at column %d, %q at %d - want this machine on the left", UpdateSectionLocal, localCol, UpdateSectionCluster, clusterCol)
+	}
+	if k := col("k3s"); k >= clusterCol {
+		t.Errorf("k3s at column %d, want it left of the cluster column (%d)", k, clusterCol)
+	}
+	if o := col("kube-ovn"); o < clusterCol {
+		t.Errorf("kube-ovn at column %d, want it in the cluster column (>= %d)", o, clusterCol)
+	}
+}
+
+// stripANSI drops SGR escape sequences so a rendered line's visible column
+// can be measured.
+func stripANSI(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '[' {
+			j := i + 2
+			for j < len(s) && s[j] != 'm' {
+				j++
+			}
+			i = j
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// TestUpdateModelColumnNavigation: ↑/↓ stay within a column, ↓ off the
+// bottom of either column lands on Apply and ↑ returns to where it came
+// from, and ←/→ cross columns at the same offset (clamped).
+func TestUpdateModelColumnNavigation(t *testing.T) {
+	local, cluster := UpdateColumns()
+	apply := len(UpdateRows())
+	const vis = 20
+
+	m := UpdateModel{}
+	m = m.Right(vis)
+	if m.Cursor != cluster[0] {
+		t.Fatalf("Right from local[0]: Cursor = %d, want cluster[0] (%d)", m.Cursor, cluster[0])
+	}
+	m = m.Up(vis)
+	if m.Cursor != cluster[0] {
+		t.Errorf("Up at top of cluster column: Cursor = %d, want it to stay at %d", m.Cursor, cluster[0])
+	}
+
+	// Walk down the cluster column: never crosses into local, ends on Apply.
+	for i := 1; i < len(cluster); i++ {
+		m = m.Down(vis)
+		if m.Cursor != cluster[i] {
+			t.Fatalf("Down #%d in cluster column: Cursor = %d, want %d", i, m.Cursor, cluster[i])
+		}
+	}
+	m = m.Down(vis)
+	if m.Cursor != apply {
+		t.Fatalf("Down off the bottom of cluster: Cursor = %d, want Apply (%d)", m.Cursor, apply)
+	}
+	if got := m.Right(vis).Left(vis).Cursor; got != apply {
+		t.Errorf("Left/Right on Apply moved the cursor to %d, want them to be no-ops", got)
+	}
+	m = m.Up(vis)
+	if m.Cursor != cluster[len(cluster)-1] {
+		t.Errorf("Up from Apply: Cursor = %d, want back on cluster's last row %d", m.Cursor, cluster[len(cluster)-1])
+	}
+
+	// Left from deeper than local's length clamps to local's last row.
+	m = m.Left(vis)
+	if m.Cursor != local[len(local)-1] {
+		t.Errorf("Left from cluster's last row: Cursor = %d, want local's last row %d (clamped)", m.Cursor, local[len(local)-1])
+	}
+	m = m.Down(vis)
+	if m.Cursor != apply {
+		t.Errorf("Down off the bottom of local: Cursor = %d, want Apply (%d)", m.Cursor, apply)
+	}
+	if m = m.Up(vis); m.Cursor != local[len(local)-1] {
+		t.Errorf("Up from Apply: Cursor = %d, want back on local's last row %d", m.Cursor, local[len(local)-1])
+	}
+}
+
 // TestUpdateModelUpDown confirms Up/Down move Cursor (table) or PickCursor
 // (picker) clamped to their respective bounds, and re-clamp scroll.
 func TestUpdateModelUpDown(t *testing.T) {
@@ -235,10 +381,13 @@ func TestUpdateModelViewVersionsUpgradeIcon(t *testing.T) {
 		VisibleRows:         20,
 	})
 	lines := strings.Split(out, "\n")
+	// findRowLine returns a row's line only up to the end of its label:
+	// the Update screen renders its two columns side by side, so the rest
+	// of the line is a row from the other column, with its own "↑".
 	findRowLine := func(label string) string {
 		for _, l := range lines {
-			if strings.Contains(l, label) {
-				return l
+			if i := strings.Index(l, label); i >= 0 {
+				return l[:i+len(label)]
 			}
 		}
 		t.Fatalf("row %q not found in rendered output:\n%s", label, out)

@@ -6,10 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"ruddervirt-setup/internal/config"
+	"ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/installsteps"
 )
 
@@ -156,5 +158,116 @@ func TestViewTailsLogsToVisibleLines(t *testing.T) {
 	}
 	if !strings.Contains(out, "four") || !strings.Contains(out, "five") {
 		t.Errorf("View() with visibleLines=2 is missing the last two lines:\n%s", out)
+	}
+}
+
+// waitStep blocks until the pipeline is aborted, then ends the way a real
+// step does when its command is SIGTERMed.
+func waitStep(label string) installsteps.Step {
+	return installsteps.Step{
+		Label: label,
+		Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
+			ch <- installsteps.StepOutputMsg("running " + label)
+			<-exec.StepContext().Done()
+			ch <- installsteps.StepDoneMsg{Label: label, Err: exec.ErrAborted}
+		},
+	}
+}
+
+// TestHandleEscArmsThenAborts: the first Esc only arms (an accidental press
+// mid-install must not stop it), any other key disarms, a second Esc aborts
+// the running step, and nothing after it launches.
+func TestHandleEscArmsThenAborts(t *testing.T) {
+	t.Cleanup(exec.BeginSteps)
+	launchedSecond := make(chan struct{}, 1)
+	second := installsteps.Step{Label: "second", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
+		launchedSecond <- struct{}{}
+		ch <- installsteps.StepDoneMsg{Label: "second"}
+	}}
+	m, cmd := New([]installsteps.Step{waitStep("first"), second}, config.Config{})
+	m, cmd = m.Update(cmd(), config.Config{}) // "running first"
+	if !m.Running() {
+		t.Fatal("Running() = false with a step in flight")
+	}
+
+	m = m.HandleEsc()
+	if !m.AbortArmed || exec.Aborted() {
+		t.Fatalf("first Esc: AbortArmed=%v Aborted()=%v, want armed and NOT yet aborted", m.AbortArmed, exec.Aborted())
+	}
+	if out := m.View("t", "", "", 20); !strings.Contains(out, "Press Esc again to abort") {
+		t.Errorf("armed view = %q, want the confirm-abort prompt", out)
+	}
+	m = m.Disarm()
+	if m.AbortArmed {
+		t.Fatal("Disarm left the abort armed")
+	}
+
+	m = m.HandleEsc().HandleEsc()
+	if !m.Aborting || !exec.Aborted() {
+		t.Fatalf("second Esc: Aborting=%v Aborted()=%v, want the abort in flight", m.Aborting, exec.Aborted())
+	}
+	m = drain(t, m, cmd, config.Config{})
+	if !m.Failed || !m.Aborted || m.Done {
+		t.Fatalf("after abort: Failed=%v Aborted=%v Done=%v, want failed+aborted", m.Failed, m.Aborted, m.Done)
+	}
+	if got := strings.Join(m.Logs, "\n"); !strings.Contains(got, "✗ first: aborted by operator") {
+		t.Errorf("logs = %q, want the step marked aborted", got)
+	}
+	select {
+	case <-launchedSecond:
+		t.Fatal("the step after the aborted one was launched")
+	default:
+	}
+	if m.Running() {
+		t.Fatal("Running() = true after the pipeline ended")
+	}
+}
+
+// TestHandleEscAbandonsAStuckStep: a step that ignores the abort can be
+// abandoned with a third Esc, and its late messages are dropped (readFromCh
+// returns nil) rather than reaching whatever pipeline runs next.
+func TestHandleEscAbandonsAStuckStep(t *testing.T) {
+	t.Cleanup(exec.BeginSteps)
+	release := make(chan struct{})
+	stuck := installsteps.Step{Label: "stuck", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
+		<-release // ignores the abort entirely
+		ch <- installsteps.StepDoneMsg{Label: "stuck"}
+	}}
+	m, cmd := New([]installsteps.Step{stuck}, config.Config{})
+	m = m.HandleEsc().HandleEsc() // arm + abort
+	if !m.Aborting {
+		t.Fatal("not aborting after two Esc presses")
+	}
+	m = m.HandleEsc() // abandon
+	if !m.Failed || !m.Aborted || m.Running() {
+		t.Fatalf("after abandon: Failed=%v Aborted=%v Running=%v, want ended", m.Failed, m.Aborted, m.Running())
+	}
+
+	got := make(chan tea.Msg, 1)
+	go func() { got <- cmd() }()
+	close(release)
+	select {
+	case msg := <-got:
+		if msg != nil {
+			t.Fatalf("abandoned step's message %#v was delivered, want it dropped (nil)", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pending read never returned after abandon")
+	}
+}
+
+// TestAbortAfterStepSucceedsStopsBeforeNextStep: if the running step
+// finishes successfully just as the abort lands, the pipeline still stops
+// there instead of launching the next step.
+func TestAbortAfterStepSucceedsStopsBeforeNextStep(t *testing.T) {
+	t.Cleanup(exec.BeginSteps)
+	m, cmd := New([]installsteps.Step{step("first", nil), step("second", nil)}, config.Config{})
+	m = m.HandleEsc().HandleEsc()
+	m = drain(t, m, cmd, config.Config{})
+	if !m.Failed || !m.Aborted {
+		t.Fatalf("Failed=%v Aborted=%v, want the pipeline stopped by the abort", m.Failed, m.Aborted)
+	}
+	if strings.Contains(strings.Join(m.Logs, "\n"), "running second") {
+		t.Fatal("second step ran after the abort")
 	}
 }

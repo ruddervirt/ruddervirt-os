@@ -4,10 +4,12 @@ package screens
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 
 	"ruddervirt-setup/internal/config"
@@ -50,6 +52,11 @@ type UpdateModel struct {
 	PickScroll  int
 	PickOptions []string
 
+	// ApplyFrom is the row Cursor was on when ↓ moved it onto Apply
+	// upgrades, so ↑ from Apply returns to the same column instead of
+	// always landing in one of them (see Down/Up and UpdateColumns).
+	ApplyFrom int
+
 	// Checking/CheckErr/LatestVersion/BinaryURL/ChecksumHex/AlreadyLatest
 	// back screenUpdateChecking's brief background check (checkForUpdateCmd,
 	// update.go). CheckErr is write-only - never read back, since app.go's
@@ -88,19 +95,63 @@ type UpdateRow struct {
 	Field        config.SettingField
 }
 
-// UpdateRows lists screenUpdateVersions' rows: ruddervirt-setup and the
-// operating system first, then every config.SettingField tagged
-// UpdateScreen, in config.SettingFields' order. Apply isn't one of these
-// rows - same fixed-footer treatment as SettingsModel.Rows' Apply, one
-// cursor position past the last row here (see ScrollCursor).
+// ClusterScoped reports whether r upgrades one cluster-wide object (applied
+// once, from any node) rather than this machine's own state - i.e. whether
+// its key is in config.ClusterScopedVersionFields. ruddervirt-setup, the OS
+// and k3s (a per-node binary, see ClusterScopedVersionFields' doc) are all
+// local. This is the split a remote upgrade path keys off: only cluster
+// rows make sense to drive against a cluster from somewhere else.
+func (r UpdateRow) ClusterScoped() bool {
+	if r.IsSelfUpdate || r.IsOSUpdate {
+		return false
+	}
+	return slices.Contains(config.ClusterScopedVersionFields, r.Field.Key)
+}
+
+// UpdateSection names the group an UpdateRow renders under on
+// screenUpdateVersions.
+func (r UpdateRow) UpdateSection() string {
+	if r.ClusterScoped() {
+		return UpdateSectionCluster
+	}
+	return UpdateSectionLocal
+}
+
+// Section headings for screenUpdateVersions' two row groups.
+const (
+	UpdateSectionLocal   = "This machine"
+	UpdateSectionCluster = "Cluster"
+)
+
+// UpdateSectionChromeLines is how many extra lines ViewVersions' section
+// layout adds over a single table: the one heading line above the two
+// side-by-side columns. Callers shrink VisibleRows by it to keep the scroll
+// window on screen.
+const UpdateSectionChromeLines = 1
+
+// UpdateRows lists screenUpdateVersions' rows: every local (this-machine)
+// row first - ruddervirt-setup, the operating system, then the local
+// config.SettingFields tagged UpdateScreen - followed by every
+// cluster-scoped row (see UpdateRow.ClusterScoped), each group in
+// config.SettingFields' order. Grouping here (not just in the view) keeps
+// each section contiguous (UpdateColumns splits it into the two columns). Apply isn't one
+// of these rows - same fixed-footer treatment as SettingsModel.Rows' Apply,
+// one cursor position past the last row here (see ScrollCursor).
 func UpdateRows() []UpdateRow {
-	rows := []UpdateRow{{IsSelfUpdate: true}, {IsOSUpdate: true}}
+	local := []UpdateRow{{IsSelfUpdate: true}, {IsOSUpdate: true}}
+	var cluster []UpdateRow
 	for _, f := range config.SettingFields {
-		if f.UpdateScreen {
-			rows = append(rows, UpdateRow{Field: f})
+		if !f.UpdateScreen {
+			continue
+		}
+		r := UpdateRow{Field: f}
+		if r.ClusterScoped() {
+			cluster = append(cluster, r)
+		} else {
+			local = append(local, r)
 		}
 	}
-	return rows
+	return append(local, cluster...)
 }
 
 // UpdateRowCurrentValue renders the "Version" column for a
@@ -185,20 +236,55 @@ func AnyUpdateAvailable(p UpdateViewParams) bool {
 	return false
 }
 
-// ScrollCursor caps Cursor at the last real table row for scroll-window
-// purposes - mirrors SettingsModel.ScrollCursor.
-func (m UpdateModel) ScrollCursor() int {
-	if last := len(UpdateRows()) - 1; m.Cursor > last {
-		return last
+// UpdateColumns splits UpdateRows' indices into screenUpdateVersions' two
+// side-by-side columns: this machine on the left, the cluster on the right.
+// Cursor stays a flat index into UpdateRows (so app.go's Enter handling and
+// the Apply position, len(UpdateRows()), are unchanged); these are just the
+// two views of it navigation and rendering work in.
+func UpdateColumns() (local, cluster []int) {
+	for i, r := range UpdateRows() {
+		if r.ClusterScoped() {
+			cluster = append(cluster, i)
+		} else {
+			local = append(local, i)
+		}
 	}
-	return m.Cursor
+	return local, cluster
+}
+
+// cursorColumn returns the column holding row and row's offset within it.
+func cursorColumn(row int) (col []int, pos int) {
+	local, cluster := UpdateColumns()
+	for _, c := range [][]int{local, cluster} {
+		for i, idx := range c {
+			if idx == row {
+				return c, i
+			}
+		}
+	}
+	return local, 0
+}
+
+// ScrollCursor is the cursor's offset within its own column, for the
+// scroll window both columns share (ViewVersions shows the same offsets
+// [Scroll, Scroll+visible) of each). On Apply upgrades it's the offset of
+// the row ↓ came from, so landing on Apply doesn't jump the window.
+func (m UpdateModel) ScrollCursor() int {
+	row := m.Cursor
+	if row >= len(UpdateRows()) {
+		row = m.ApplyFrom
+	}
+	_, pos := cursorColumn(row)
+	return pos
 }
 
 // Up moves the cursor (picker or table, whichever is active) up by one,
 // re-clamping scroll - called directly from app.go on tea.KeyUp while
 // screenUpdateVersions is current, same named-navigation-method shape as
 // SettingsModel.Up. No Editing guard, unlike Settings' Up (see struct doc:
-// there's no free-text edit mode here).
+// there's no free-text edit mode here). In the table, ↑ stays within the
+// cursor's column (stopping at its top row), and from Apply upgrades
+// returns to the row ↓ left (ApplyFrom).
 func (m UpdateModel) Up(visibleRows int) UpdateModel {
 	if m.Picking {
 		if m.PickCursor > 0 {
@@ -207,16 +293,18 @@ func (m UpdateModel) Up(visibleRows int) UpdateModel {
 		m.PickScroll = clampScroll(m.PickScroll, m.PickCursor, visibleRows)
 		return m
 	}
-	if m.Cursor > 0 {
-		m.Cursor--
+	if m.Cursor >= len(UpdateRows()) {
+		m.Cursor = m.ApplyFrom
+	} else if col, pos := cursorColumn(m.Cursor); pos > 0 {
+		m.Cursor = col[pos-1]
 	}
 	m.Scroll = clampScroll(m.Scroll, m.ScrollCursor(), visibleRows)
 	return m
 }
 
-// Down mirrors Up - see its doc comment. len(UpdateRows()), not -1: one
-// cursor position past the last real row lands on Apply upgrades (see
-// ScrollCursor).
+// Down mirrors Up - see its doc comment. ↓ past the bottom of either column
+// lands on Apply upgrades (Cursor == len(UpdateRows()), see ScrollCursor),
+// remembering where it came from in ApplyFrom.
 func (m UpdateModel) Down(visibleRows int) UpdateModel {
 	if m.Picking {
 		if m.PickCursor < len(m.PickOptions)-1 {
@@ -226,8 +314,40 @@ func (m UpdateModel) Down(visibleRows int) UpdateModel {
 		return m
 	}
 	if m.Cursor < len(UpdateRows()) {
-		m.Cursor++
+		if col, pos := cursorColumn(m.Cursor); pos < len(col)-1 {
+			m.Cursor = col[pos+1]
+		} else {
+			m.ApplyFrom = m.Cursor
+			m.Cursor = len(UpdateRows())
+		}
 	}
+	m.Scroll = clampScroll(m.Scroll, m.ScrollCursor(), visibleRows)
+	return m
+}
+
+// Left/Right move the table cursor to the other column at the same offset
+// (clamped to that column's length). No-ops in the picker, on Apply
+// upgrades, and when already in the target column.
+func (m UpdateModel) Left(visibleRows int) UpdateModel {
+	local, _ := UpdateColumns()
+	return m.switchColumn(local, visibleRows)
+}
+
+// Right - see Left.
+func (m UpdateModel) Right(visibleRows int) UpdateModel {
+	_, cluster := UpdateColumns()
+	return m.switchColumn(cluster, visibleRows)
+}
+
+func (m UpdateModel) switchColumn(target []int, visibleRows int) UpdateModel {
+	if m.Picking || m.Cursor >= len(UpdateRows()) || len(target) == 0 {
+		return m
+	}
+	_, pos := cursorColumn(m.Cursor)
+	if pos > len(target)-1 {
+		pos = len(target) - 1
+	}
+	m.Cursor = target[pos]
 	m.Scroll = clampScroll(m.Scroll, m.ScrollCursor(), visibleRows)
 	return m
 }
@@ -254,6 +374,7 @@ func (m UpdateModel) ClearConfirm() UpdateModel {
 func (m UpdateModel) Reset() UpdateModel {
 	m.Cursor = 0
 	m.Scroll = 0
+	m.ApplyFrom = 0
 	m.Picking = false
 	m.PickCursor = 0
 	m.PickScroll = 0
@@ -404,6 +525,7 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 
 	rows := UpdateRows()
 	total := len(rows)
+	localIdx, clusterIdx := UpdateColumns()
 
 	versions := p.Versions
 	rowHasUpgrade := func(r UpdateRow) bool { return UpdateRowHasUpgrade(r, p) }
@@ -464,82 +586,140 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 		return UpdateRowCurrentValue(r, p)
 	}
 
-	labelWidth := len("Component")
-	valueWidth := len("Version")
-	for _, r := range rows {
-		if l := runewidth.StringWidth(rowLabel(r)); l > labelWidth {
-			labelWidth = l
+	// Natural column widths per side, then shrink to fit the terminal:
+	// always the wider side first, Version before Component, down to a
+	// floor that keeps labels legible (fitCell truncates with "…").
+	const (
+		tableOverhead = 11 // "│" + cursor(3) + "│ " + " │ " + " │"
+		columnGap     = 2
+		minLabel      = 12
+		minValue      = 8
+	)
+	type colWidths struct{ label, value int }
+	measure := func(idxs []int) colWidths {
+		w := colWidths{label: len("Component"), value: len("Version")}
+		for _, i := range idxs {
+			if l := runewidth.StringWidth(rowLabel(rows[i])); l > w.label {
+				w.label = l
+			}
+			if l := runewidth.StringWidth(rowValue(rows[i])); l > w.value {
+				w.value = l
+			}
 		}
-		if l := runewidth.StringWidth(rowValue(r)); l > valueWidth {
-			valueWidth = l
-		}
+		return w
 	}
-
+	left, right := measure(localIdx), measure(clusterIdx)
 	termWidth := p.TermWidth
 	if termWidth <= 0 {
 		termWidth = 80
 	}
-	const tableOverhead = 11 // "│" + cursor(3) + "│ " + " │ " + " │"
-	for labelWidth+valueWidth+tableOverhead > termWidth && valueWidth > 12 {
-		valueWidth--
+	tw := func(w colWidths) int { return w.label + w.value + tableOverhead }
+fit:
+	for tw(left)+columnGap+tw(right) > termWidth {
+		wider := &left
+		if tw(right) > tw(left) {
+			wider = &right
+		}
+		switch {
+		case wider.value > minValue:
+			wider.value--
+		case wider.label > minLabel:
+			wider.label--
+		default:
+			// The wider side is at its floor; try the other one before
+			// giving up and letting the line wrap.
+			other := &right
+			if wider == &right {
+				other = &left
+			}
+			if other.value > minValue {
+				other.value--
+			} else if other.label > minLabel {
+				other.label--
+			} else {
+				break fit
+			}
+		}
 	}
-	for labelWidth+valueWidth+tableOverhead > termWidth && labelWidth > 20 {
-		labelWidth--
+	totalWidth := tw(left) + columnGap + tw(right)
+
+	// One shared scroll window: offsets [start, end) of each column.
+	longest := len(localIdx)
+	if len(clusterIdx) > longest {
+		longest = len(clusterIdx)
 	}
-	tableWidth := labelWidth + valueWidth + tableOverhead
-
-	topBorder := "╭───┬" + strings.Repeat("─", labelWidth+2) + "┬" + strings.Repeat("─", valueWidth+2) + "╮"
-	sepBorder := "├───┼" + strings.Repeat("─", labelWidth+2) + "┼" + strings.Repeat("─", valueWidth+2) + "┤"
-	bottomBorder := "╰───┴" + strings.Repeat("─", labelWidth+2) + "┴" + strings.Repeat("─", valueWidth+2) + "╯"
-
-	s := "\n" + tui.TitleStyle.Render("Update") + "\n\n"
-
 	visible := p.VisibleRows
 	start := m.Scroll
-	end := start + visible
-	if end > total {
-		end = total
-	}
-	if start > end {
-		start = end
-	}
-	if start > 0 {
-		s += tui.HelpStyle.Render(fmt.Sprintf("  ↑ %d more above", start)) + "\n"
+	if start > longest {
+		start = longest
 	}
 
-	s += tui.ColorBorders(topBorder) + "\n"
-	s += tui.ColorBorders(fmt.Sprintf("│   │ %s │ %s │", fitCell("Component", labelWidth), fitCell("Version", valueWidth))) + "\n"
-	s += tui.ColorBorders(sepBorder) + "\n"
-	for i := start; i < end; i++ {
-		selected := i == m.Cursor
-		r := rows[i]
-		label := fitCell(rowLabel(r), labelWidth)
-		value := fitCell(rowValue(r), valueWidth)
-		if selected {
-			label = tui.SelectedStyle.Render(label)
-			value = tui.SelectedStyle.Render(value)
-		} else if rowHasUpgrade(r) {
-			label = tui.ColorUpdateIcon(label)
+	renderColumn := func(title string, idxs []int, w colWidths) string {
+		top := "╭───┬" + strings.Repeat("─", w.label+2) + "┬" + strings.Repeat("─", w.value+2) + "╮"
+		sep := "├───┼" + strings.Repeat("─", w.label+2) + "┼" + strings.Repeat("─", w.value+2) + "┤"
+		bottom := "╰───┴" + strings.Repeat("─", w.label+2) + "┴" + strings.Repeat("─", w.value+2) + "╯"
+
+		// The shared offset, but never scrolled past this column's own
+		// end: the shorter column keeps a full window of its rows instead of
+		// emptying out while the longer one scrolls.
+		colStart := start
+		if maxStart := len(idxs) - visible; colStart > maxStart {
+			colStart = maxStart
 		}
-		s += fmt.Sprintf("%s%s%s %s %s %s %s\n", tui.ColorBorders("│"), tui.CursorArrow(selected), tui.ColorBorders("│"), label, tui.ColorBorders("│"), value, tui.ColorBorders("│"))
-	}
-	s += tui.ColorBorders(bottomBorder) + "\n"
+		if colStart < 0 {
+			colStart = 0
+		}
+		colEnd := colStart + visible
+		if colEnd > len(idxs) {
+			colEnd = len(idxs)
+		}
 
-	if end < total {
-		s += tui.HelpStyle.Render(fmt.Sprintf("  ↓ %d more below", total-end)) + "\n"
+		out := tui.TitleStyle.Render(title) + "\n"
+		out += tui.ColorBorders(top) + "\n"
+		out += tui.ColorBorders(fmt.Sprintf("│   │ %s │ %s │", fitCell("Component", w.label), fitCell("Version", w.value))) + "\n"
+		out += tui.ColorBorders(sep) + "\n"
+		for _, i := range idxs[colStart:colEnd] {
+			selected := i == m.Cursor
+			r := rows[i]
+			label := fitCell(rowLabel(r), w.label)
+			value := fitCell(rowValue(r), w.value)
+			if selected {
+				label = tui.SelectedStyle.Render(label)
+				value = tui.SelectedStyle.Render(value)
+			} else if rowHasUpgrade(r) {
+				label = tui.ColorUpdateIcon(label)
+			}
+			out += fmt.Sprintf("%s%s%s %s %s %s %s\n", tui.ColorBorders("│"), tui.CursorArrow(selected), tui.ColorBorders("│"), label, tui.ColorBorders("│"), value, tui.ColorBorders("│"))
+		}
+		out += tui.ColorBorders(bottom)
+		// Per-column scroll hints, since the two columns differ in length.
+		if colStart > 0 {
+			out += "\n" + tui.HelpStyle.Render(fmt.Sprintf("  ↑ %d more above", colStart))
+		}
+		if colEnd < len(idxs) {
+			out += "\n" + tui.HelpStyle.Render(fmt.Sprintf("  ↓ %d more below", len(idxs)-colEnd))
+		}
+		return out
 	}
+
+	s := "\n" + tui.TitleStyle.Render("Update") + "\n\n"
+	s += lipgloss.JoinHorizontal(lipgloss.Top,
+		renderColumn(UpdateSectionLocal, localIdx, left),
+		strings.Repeat(" ", columnGap),
+		renderColumn(UpdateSectionCluster, clusterIdx, right),
+	) + "\n"
 	s += tui.HelpStyle.Render("  ↑ marks an available upgrade") + "\n"
 
 	// Apply upgrades: same fixed-footer treatment as SettingsModel.View's
-	// Apply - pushes whatever versions are picked above through the same
-	// install pipeline.
-	s += tui.RenderApplyBar(tableWidth, "Apply upgrades", m.Cursor == total)
+	// Apply, spanning both columns - pushes whatever versions are picked
+	// above (either side) through the same install pipeline.
+	s += tui.RenderApplyBar(totalWidth, "Apply upgrades", m.Cursor == total)
 
 	if p.Saving {
 		s += "\n" + tui.HelpStyle.Render("Saving...") + "\n"
 	} else if p.Error != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render("Error: "+p.Error))
 	}
-	s += "\n" + tui.HintBar([2]string{"↑/↓", "navigate"}, [2]string{"Enter", "check / choose / apply"}, [2]string{"Esc", "back"}) + "\n"
+	s += "\n" + tui.HintBar([2]string{"↑/↓", "navigate"}, [2]string{"←/→", "switch side"}, [2]string{"Enter", "check / choose / apply"}, [2]string{"Esc", "back"}) + "\n"
 	return s
 }

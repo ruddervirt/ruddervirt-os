@@ -52,10 +52,13 @@ func TestUpdateScreenUpgradeIcon(t *testing.T) {
 	out := m.View()
 	lines := strings.Split(out, "\n")
 
+	// findRowLine returns a row's line only up to the end of its label:
+	// the Update screen renders its two columns side by side, so the rest
+	// of the line is a row from the other column, with its own "↑".
 	findRowLine := func(label string) string {
 		for _, l := range lines {
-			if strings.Contains(l, label) {
-				return l
+			if i := strings.Index(l, label); i >= 0 {
+				return l[:i+len(label)]
 			}
 		}
 		t.Fatalf("row %q not found in rendered output:\n%s", label, out)

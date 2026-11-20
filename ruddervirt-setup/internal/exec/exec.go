@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"strings"
 )
 
@@ -41,25 +40,25 @@ var DefaultRunner CommandRunner = realRunner{}
 type realRunner struct{}
 
 func (realRunner) Run(ctx context.Context, name string, args ...string) error {
-	return exec.CommandContext(ctx, name, args...).Run()
+	return command(ctx, name, args...).Run()
 }
 
 func (realRunner) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).Output()
+	return command(ctx, name, args...).Output()
 }
 
 func (realRunner) CombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return command(ctx, name, args...).CombinedOutput()
 }
 
 func (realRunner) CombinedOutputWithStdin(ctx context.Context, stdin io.Reader, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	cmd.Stdin = stdin
 	return cmd.CombinedOutput()
 }
 
 func (realRunner) Stream(ctx context.Context, lines chan<- string, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := command(ctx, name, args...)
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return err
@@ -100,24 +99,50 @@ type wrappedCmd struct {
 	name  string
 	args  []string
 	Stdin io.Reader
+	// step marks a command started under StepContext (RunPrivileged), as
+	// opposed to a caller-supplied ctx (RunNonInteractive's bounded status
+	// probes), for WaitForAbortedCommands' bookkeeping.
+	step bool
 }
 
-func (c wrappedCmd) Run() error { return DefaultRunner.Run(c.ctx, c.name, c.args...) }
+func (c wrappedCmd) Run() error {
+	defer c.track()()
+	return stepErr(c.ctx, DefaultRunner.Run(c.ctx, c.name, c.args...))
+}
 
-func (c wrappedCmd) Output() ([]byte, error) { return DefaultRunner.Output(c.ctx, c.name, c.args...) }
+func (c wrappedCmd) Output() ([]byte, error) {
+	defer c.track()()
+	out, err := DefaultRunner.Output(c.ctx, c.name, c.args...)
+	return out, stepErr(c.ctx, err)
+}
 
 func (c wrappedCmd) CombinedOutput() ([]byte, error) {
+	defer c.track()()
+	var out []byte
+	var err error
 	if c.Stdin != nil {
-		return DefaultRunner.CombinedOutputWithStdin(c.ctx, c.Stdin, c.name, c.args...)
+		out, err = DefaultRunner.CombinedOutputWithStdin(c.ctx, c.Stdin, c.name, c.args...)
+	} else {
+		out, err = DefaultRunner.CombinedOutput(c.ctx, c.name, c.args...)
 	}
-	return DefaultRunner.CombinedOutput(c.ctx, c.name, c.args...)
+	return out, stepErr(c.ctx, err)
+}
+
+// track counts a step command (one started under StepContext) as running
+// for WaitForAbortedCommands, returning the func that uncounts it.
+func (c wrappedCmd) track() func() {
+	if !c.step {
+		return func() {}
+	}
+	return trackRunning()
 }
 
 // RunPrivileged wraps name/args in interactive sudo (may prompt) unless
-// already root.
+// already root. Runs under StepContext, so an aborted pipeline SIGTERMs it
+// (and refuses to start it at all once aborted).
 func RunPrivileged(name string, args ...string) wrappedCmd {
 	n, a := SudoArgs(true, name, args...)
-	return wrappedCmd{ctx: context.Background(), name: n, args: a}
+	return wrappedCmd{ctx: StepContext(), name: n, args: a, step: true}
 }
 
 // RunNonInteractive wraps name/args in `sudo -n` (fails instead of prompting
@@ -134,18 +159,22 @@ func RunNonInteractive(ctx context.Context, name string, args ...string) wrapped
 // stepDoneMsg so composite steps can chain several before reporting
 // done/failed. wrap lets callers turn each line into their own StepMsg
 // without this package needing to know about their concrete type.
+//
+// Runs under StepContext - see RunPrivileged.
 func RunStreamed(ch chan<- StepMsg, wrap func(line string) StepMsg, name string, args ...string) error {
 	n, a := SudoArgs(true, name, args...)
+	ctx := StepContext()
+	defer trackRunning()()
 	lines := make(chan string)
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- DefaultRunner.Stream(context.Background(), lines, n, a...)
+		errCh <- DefaultRunner.Stream(ctx, lines, n, a...)
 		close(lines)
 	}()
 	for line := range lines {
 		ch <- wrap(line)
 	}
-	return <-errCh
+	return stepErr(ctx, <-errCh)
 }
 
 // WrapCmdErr returns nil if err is nil; otherwise leads with what the

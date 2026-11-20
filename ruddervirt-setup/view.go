@@ -62,6 +62,19 @@ func (m model) settingsVisibleRows() int {
 	return visible
 }
 
+// updateVisibleRows is settingsVisibleRows for screenUpdateVersions' table,
+// less the lines its "This machine"/"Cluster" section headings take (see
+// screens.UpdateSectionChromeLines). Used for both rendering and Up/Down's
+// scroll clamping so the two always agree. The picker overlay has no
+// headings and keeps using settingsVisibleRows.
+func (m model) updateVisibleRows() int {
+	visible := m.settingsVisibleRows() - screens.UpdateSectionChromeLines
+	if visible < 1 {
+		visible = 1
+	}
+	return visible
+}
+
 // clampScroll adjusts scroll so cursor stays within the visible window.
 func clampScroll(scroll, cursor, visible int) int {
 	if cursor < scroll {
@@ -196,7 +209,7 @@ func (m model) View() string {
 			Error:                   m.settingsError,
 			Saving:                  m.settingsSaving,
 			TermWidth:               m.termWidth,
-			VisibleRows:             m.settingsVisibleRows(),
+			VisibleRows:             m.updateVisibleRows(),
 		})
 
 	case screenSettings:
