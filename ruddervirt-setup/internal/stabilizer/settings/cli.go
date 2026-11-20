@@ -570,7 +570,7 @@ func applyStabilizerSettingsChanges(state *StabilizerSettingsState, setArgs []st
 	// refused while a release operation is already running, so the two
 	// writers (this tool and the cloud UI) never collide.
 	if state.JobActive {
-		fmt.Fprintf(os.Stderr, "Error: a stabilizer release operation is already in progress (helm-install-%s job is active) - refusing to start another. Wait for it to finish and try again.\n", state.HelmChartName)
+		fmt.Fprintf(os.Stderr, "Error: a stabilizer release operation is already running (job helm-install-%s). This command did not start another. Wait until it finishes, then try again.\n", state.HelmChartName)
 		return 1
 	}
 
@@ -583,10 +583,7 @@ func applyStabilizerSettingsChanges(state *StabilizerSettingsState, setArgs []st
 		fmt.Printf("  %-32s %s -> %s\n", c.def.Key, curDisplay, FormatStabilizerSettingValue(c.def, c.value))
 	}
 	fmt.Println()
-	fmt.Println("Applying this RESTARTS THE WHOLE RELEASE: stabilizer, vncauthproxy, the")
-	fmt.Println("aileron operator, and the VNC gateway all restart (roughly 30-90 seconds).")
-	fmt.Println("Consoles drop and the zone goes quiet to the cloud UI during that window.")
-	fmt.Println("Running VMs are NOT affected. This is not a hot-reload.")
+	fmt.Print(ReleaseRestartWarning)
 	fmt.Println()
 
 	if !skipConfirm {

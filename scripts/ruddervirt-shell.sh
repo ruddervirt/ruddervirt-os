@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # Login shell for the admin user. An interactive login (console or SSH) launches
-# the RudderVirt setup menu; everything else (scp, sftp, `ssh host <cmd>`,
+# the Rudder Virt OS setup menu; everything else (scp, sftp, `ssh host <cmd>`,
 # `su -c`, or the menu's shell escape) behaves like a normal bash login shell.
 set -uo pipefail
 

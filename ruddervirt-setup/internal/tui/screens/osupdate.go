@@ -34,8 +34,8 @@ type OSUpdateModel struct {
 func (m OSUpdateModel) ViewAutoUpdateNotice() string {
 	s := "\n" + tui.TitleStyle.Render("Update Operating System") + "\n\n"
 	s += tui.WarningStyle.Render("Automatic OS package updates are already turned on for this host.") + "\n"
-	s += "A manual update here is likely unnecessary - Zincati is already staging\n"
-	s += "new deployments in the background on its own schedule.\n"
+	s += "Zincati, the automatic update service, already downloads new OS\n"
+	s += "versions on its own schedule. You usually do not need a manual update.\n"
 	s += "\n" + tui.HintBar([2]string{"Enter", "update anyway"}, [2]string{"Esc", "cancel"}) + "\n"
 	return s
 }
@@ -50,7 +50,7 @@ func (m OSUpdateModel) ViewAutoUpdateNotice() string {
 func (m OSUpdateModel) View(visibleLines int) string {
 	return m.Pipeline.View(
 		"Updating operating system...",
-		tui.SuccessStyle.Render("Staged. Reboot to switch into the new deployment.")+" "+tui.HelpStyle.Render("Press r to reboot now, or Esc to return to Update."),
+		tui.SuccessStyle.Render("The update is ready. Reboot to start the new OS version.")+" "+tui.HelpStyle.Render("Press r to reboot now, or Esc to return to Update."),
 		tui.ErrorStyle.Render("Update failed.")+" "+tui.HelpStyle.Render("Press Esc to return to Update."),
 		visibleLines,
 	)

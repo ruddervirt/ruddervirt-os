@@ -86,10 +86,7 @@ func (m StabilizerSettingsModel) ViewConfirm() string {
 	}
 	s := "\n" + tui.TitleStyle.Render("Confirm Stabilizer Setting Change") + "\n\n"
 	s += fmt.Sprintf("%s:  %s -> %s\n\n", def.Key, curDisplay, settings.FormatStabilizerSettingValue(def, m.PendingValue))
-	s += "Applying this RESTARTS THE WHOLE RELEASE: stabilizer, vncauthproxy, the\n"
-	s += "aileron operator, and the VNC gateway all restart (roughly 30-90 seconds).\n"
-	s += "Consoles drop and the zone goes quiet to the cloud UI during that window.\n"
-	s += "Running VMs are NOT affected. This is not a hot-reload.\n"
+	s += settings.ReleaseRestartWarning
 	s += fmt.Sprintf("\n%s\n  %s\n", tui.HelpStyle.Render("Type \"yes\" to proceed, or Esc to cancel:"), m.ConfirmInput.View())
 	if m.ConfirmError != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render(m.ConfirmError))

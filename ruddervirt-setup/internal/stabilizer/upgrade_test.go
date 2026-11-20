@@ -51,14 +51,14 @@ func TestCheckStabilizerVersionTransition(t *testing.T) {
 
 	t.Run("cross-major refused even with downgrade flags true (it's an upgrade, not a downgrade)", func(t *testing.T) {
 		err := checkStabilizerVersionTransition("1.9.0", "2.0.0", true, true)
-		if err == nil || !strings.Contains(err.Error(), "cross-major") {
+		if err == nil || !strings.Contains(err.Error(), "cannot change the major version") {
 			t.Errorf("err = %v, want a cross-major refusal", err)
 		}
 	})
 
 	t.Run("cross-major downgrade also refused as cross-major", func(t *testing.T) {
 		err := checkStabilizerVersionTransition("2.0.0", "1.9.0", true, true)
-		if err == nil || !strings.Contains(err.Error(), "cross-major") {
+		if err == nil || !strings.Contains(err.Error(), "cannot change the major version") {
 			t.Errorf("err = %v, want a cross-major refusal", err)
 		}
 	})
@@ -322,7 +322,7 @@ func TestPlanStabilizerVersionUpgrade(t *testing.T) {
 	})
 
 	t.Run("propagates a cross-major refusal", func(t *testing.T) {
-		if _, _, err := PlanStabilizerVersionUpgrade(base(), "2.0.0"); err == nil || !strings.Contains(err.Error(), "cross-major") {
+		if _, _, err := PlanStabilizerVersionUpgrade(base(), "2.0.0"); err == nil || !strings.Contains(err.Error(), "cannot change the major version") {
 			t.Errorf("err = %v, want a cross-major refusal", err)
 		}
 	})

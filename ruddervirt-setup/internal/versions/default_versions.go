@@ -13,8 +13,9 @@ import (
 //go:embed default-versions.yaml
 var defaultVersionsYAML []byte
 
-// defaultVersionsFile is default-versions.yaml's shape - see that file for
-// what these values mean and how to bump them.
+// defaultVersionsFile is the shape of default-versions.yaml. Each value is
+// the version that a new install uses for that component. To change a
+// default, edit the YAML file.
 type defaultVersionsFile struct {
 	K3s        string `yaml:"k3s"`
 	Aileron    string `yaml:"aileron"`
@@ -25,12 +26,10 @@ type defaultVersionsFile struct {
 	Multus     string `yaml:"multus"`
 }
 
-// DefaultK3sVersion, DefaultAileronVersion, DefaultKubeVirtVersion,
-// DefaultCDIVersion, DefaultStabilizerVersion, DefaultKubeOVNVersion and
-// DefaultMultusVersion are populated from default-versions.yaml in init
-// below. Exported: package main's k3s_bridge.go/kubevirt_bridge.go/app.go,
-// plus internal/config's config.go and internal/stabilizer's stabilizer.go,
-// all read these as fallbacks for an unset Config field.
+// The Default*Version variables get their values from default-versions.yaml
+// in init below. They are exported because other packages use them when a
+// Config field is not set. These packages are package main (k3s_bridge.go,
+// kubevirt_bridge.go, app.go), internal/config, and internal/stabilizer.
 var (
 	DefaultK3sVersion        string
 	DefaultAileronVersion    string
@@ -42,8 +41,8 @@ var (
 )
 
 func init() {
-	// Compiled in, not user input - a parse failure means a build-time
-	// bug, so fail loudly rather than leave a default version blank.
+	// The file is compiled in, so a parse failure is a build bug. Panic so
+	// that no default version is empty.
 	var dv defaultVersionsFile
 	if err := yaml.Unmarshal(defaultVersionsYAML, &dv); err != nil {
 		panic(fmt.Sprintf("ruddervirt-setup/internal/versions/default-versions.yaml failed to parse: %v", err))

@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-// fakeHTTPDoer is a minimal HTTPDoer test double. Respond computes the
-// outcome for the request; a nil Respond is a test bug, so it panics
-// rather than returning a zero Response.
+// fakeHTTPDoer is a small fake HTTPDoer for tests. Respond makes the result
+// for the request. A nil Respond is a test bug, so the fake panics. It does
+// not return an empty Response.
 type fakeHTTPDoer struct {
 	lastReq *http.Request
 	Respond func(req *http.Request) (*http.Response, error)
@@ -34,8 +34,8 @@ func jsonResponse(status int, body string) *http.Response {
 	}
 }
 
-// withFakeHTTPDoer swaps DefaultHTTPClient for fake, restoring the original
-// on cleanup.
+// withFakeHTTPDoer replaces DefaultHTTPClient with fake. The test cleanup
+// puts the original back.
 func withFakeHTTPDoer(t *testing.T, fake *fakeHTTPDoer) {
 	t.Helper()
 	orig := DefaultHTTPClient

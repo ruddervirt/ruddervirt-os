@@ -491,7 +491,7 @@ func TestClusterVersionConflict(t *testing.T) {
 			name:     "another node upgraded mid-session - fail",
 			baseline: map[string]string{"versions.multus": "v4.3.118"},
 			live:     map[string]string{"versions.multus": "v4.3.200"},
-			wantErr:  "changed on the cluster while this session was open (v4.3.118 -> v4.3.200)",
+			wantErr:  "changed on the cluster from v4.3.118 to v4.3.200 while this session was open",
 		},
 		{
 			name:     "another node moved past this node's pick mid-session - fail",
@@ -507,7 +507,7 @@ func TestClusterVersionConflict(t *testing.T) {
 		{
 			name:    "no baseline, cluster newer - refuse the downgrade",
 			live:    map[string]string{"versions.multus": "v4.5.0"},
-			wantErr: "refusing to downgrade",
+			wantErr: "does not downgrade",
 		},
 		{
 			name: "no baseline, cluster older - a real upgrade, proceed",

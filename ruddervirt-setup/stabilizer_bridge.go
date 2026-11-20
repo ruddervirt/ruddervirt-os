@@ -35,7 +35,7 @@ func resolveNebulaConfigCmd(pathOrURL string) tea.Cmd {
 			return nebulaConfigResolvedMsg{err: fmt.Errorf("%s: %w", pathOrURL, err)}
 		}
 		if err := stabilizer.ValidateNebulaConfig(content); err != nil {
-			return nebulaConfigResolvedMsg{err: fmt.Errorf("%s doesn't look like a valid nebula config: %w", pathOrURL, err)}
+			return nebulaConfigResolvedMsg{err: fmt.Errorf("%s is not a valid Nebula configuration: %w", pathOrURL, err)}
 		}
 		return nebulaConfigResolvedMsg{content: content}
 	}

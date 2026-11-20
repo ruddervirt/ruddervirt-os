@@ -9,30 +9,29 @@ import (
 	"time"
 )
 
-// HTTPDoer is the seam between this package's GitHub-release fetchers and
-// the OS's actual HTTP transport, so tests can inject a fake instead of
-// hitting the network.
+// HTTPDoer is the interface that the GitHub release functions use to send
+// HTTP requests. Tests replace it with a fake so that they do not use the
+// network.
 type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
-// DefaultHTTPClient is the HTTPDoer FetchGitHubReleases/
-// FetchLatestGitHubRelease use unless a test swaps it out.
+// DefaultHTTPClient is the HTTPDoer that FetchGitHubReleases and
+// FetchLatestGitHubRelease use. Tests can replace it.
 var DefaultHTTPClient HTTPDoer = &http.Client{Timeout: 5 * time.Second}
 
-// GitHubRelease is the subset of GitHub's release API response shape every
-// caller in this codebase actually reads: the tag name, plus the draft/
-// prerelease flags used to filter a release list down to real, published
-// releases.
+// GitHubRelease holds the fields of a GitHub release API response that this
+// code reads. These are the tag name and the draft and prerelease flags. The
+// flags remove drafts and prereleases from a release list.
 type GitHubRelease struct {
 	TagName    string `json:"tag_name"`
 	Draft      bool   `json:"draft"`
 	Prerelease bool   `json:"prerelease"`
 }
 
-// fetchGitHubJSON GETs url with the headers every GitHub API caller needs,
-// and decodes the JSON body into out. errDesc shapes the unexpected-status
-// error message so it stays specific to what was being fetched.
+// fetchGitHubJSON sends a GET request to url with the headers that the
+// GitHub API needs, and decodes the JSON body into out. errDesc names the
+// requested item in the error for an unexpected status.
 func fetchGitHubJSON(url, errDesc string, out any) error {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -52,10 +51,10 @@ func fetchGitHubJSON(url, errDesc string, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// FetchGitHubReleases lists every release GitHub returns for repo
-// ("owner/name"), in GitHub's own order (publish-date, not version-sorted -
-// callers needing version order re-sort themselves). errDesc feeds the
-// unexpected-status error message.
+// FetchGitHubReleases lists all releases that GitHub returns for repo
+// ("owner/name"). The list is in GitHub order, which is by publish date and
+// not by version. A caller that needs version order must sort the list.
+// errDesc names the requested item in the error for an unexpected status.
 func FetchGitHubReleases(repo, errDesc string) ([]GitHubRelease, error) {
 	var releases []GitHubRelease
 	if err := fetchGitHubJSON("https://api.github.com/repos/"+repo+"/releases", errDesc, &releases); err != nil {
@@ -64,10 +63,10 @@ func FetchGitHubReleases(repo, errDesc string) ([]GitHubRelease, error) {
 	return releases, nil
 }
 
-// FetchLatestGitHubRelease fetches repo's single latest non-draft,
-// non-prerelease release via GitHub's /releases/latest endpoint - no
-// list/sort/filter needed, GitHub guarantees at most one result. errDesc
-// feeds the unexpected-status error message.
+// FetchLatestGitHubRelease gets the latest release of repo that is not a
+// draft or a prerelease. It uses the GitHub /releases/latest endpoint, which
+// returns one release at most, so no sort or filter is necessary. errDesc
+// names the requested item in the error for an unexpected status.
 func FetchLatestGitHubRelease(repo, errDesc string) (GitHubRelease, error) {
 	var rel GitHubRelease
 	if err := fetchGitHubJSON("https://api.github.com/repos/"+repo+"/releases/latest", errDesc, &rel); err != nil {

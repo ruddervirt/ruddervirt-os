@@ -66,12 +66,15 @@ def resolve_latest_fcos_release(stream: str, arch: str) -> str:
 def rebrand_iso_boot_menu(iso_path: str, old: bytes = b"Fedora CoreOS", new: bytes = b"RudderVirt OS") -> None:
     """Rebrand the live ISO's boot-menu title in place.
 
-    `old` and `new` are the same length, so the bytes are replaced directly in
-    the ISO without repacking. This preserves the ISO9660 layout and, crucially,
-    coreos-installer's embed area — repacking the ISO (e.g. with xorriso) drops
-    that area and breaks `coreos-installer iso customize`. Only uncompressed
-    plaintext regions (grub.cfg / isolinux.cfg) hold the literal string, so
-    compressed payloads in the ISO are left untouched.
+    `old` and `new` have the same length, so the bytes change in place and the
+    ISO is not repacked. This keeps the ISO9660 layout and the coreos-installer
+    embed area. A repack (for example, with xorriso) removes the embed area and
+    breaks `coreos-installer iso customize`. Only the uncompressed text regions
+    (grub.cfg and isolinux.cfg) hold the string, so the compressed payloads do
+    not change.
+
+    The product name is "Rudder Virt OS", but that is 14 bytes and "Fedora
+    CoreOS" is 13. The live ISO boot menu therefore uses "RudderVirt OS".
     """
     if len(old) != len(new):
         raise ValueError("rebrand strings must be the same length to preserve ISO layout")
@@ -96,22 +99,25 @@ def build_live_rootfs_url(stream: str, arch: str, release: str) -> str:
     )
 
 
-# The exact server.bu text this substitution matches - if that file's
-# ruddervirt-setup entry is ever reformatted, render_server_bu raises loudly
-# rather than silently continuing to ship the dev-only loopback URL in a
-# real tagged release.
+# The exact server.bu text that this substitution matches. If the
+# ruddervirt-setup entry in that file changes format, render_server_bu raises
+# an error. Without the error, a tagged release ships the loopback URL that is
+# for development only.
 DEV_SETUP_SOURCE_LINE = "        source: http://10.0.2.2:8080/ruddervirt-setup"
 
 
 def render_server_bu(path: str, version: str, setup_checksum: str | None) -> str:
-    """Return the butane input path: `path` unchanged when no checksum is
-    given (the common/default case, and always true for `make boot`/`make
-    ignition`/`make test-rootfs`, none of which go through this script at
-    all), or a rendered temp copy pointing ruddervirt-setup at the matching
-    release-binaries branch entry (see ruddervirt-setup/update.go's setupBinaryURL - the
-    binary isn't a public Release asset) with its SHA256 verification hash,
-    when CI supplies a checksum for the binary it just built in this same
-    job."""
+    """Return the butane input path.
+
+    If there is no checksum, return `path` with no change. This is the default
+    case. `make boot`, `make ignition`, and `make test-rootfs` do not use this
+    script.
+
+    If CI gives a checksum for the binary that it built in this job, return a
+    rendered temporary copy. The copy points ruddervirt-setup at the matching
+    entry on the release-binaries branch, with its SHA256 hash. The binary is
+    not a public Release asset (see setupBinaryURL in ruddervirt-setup/update.go).
+    """
     if not setup_checksum:
         return path
     text = Path(path).read_text(encoding="utf-8")

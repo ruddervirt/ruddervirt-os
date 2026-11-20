@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Apply RudderVirt OS branding on the installed system. Runs on every boot so it
+# Apply Rudder Virt OS branding on the installed system. Runs on every boot so it
 # stays correct across OS updates:
 #   - /etc/os-release PRETTY_NAME (kept in sync with the read-only
 #     /usr/lib/os-release; only PRETTY_NAME is overridden)
@@ -11,7 +11,7 @@
 # Branding is cosmetic, so this is best-effort and never fails the unit.
 set -uo pipefail
 
-PRETTY_NAME="RudderVirt OS"
+PRETTY_NAME="Rudder Virt OS"
 
 brand_os_release() {
   local src="/usr/lib/os-release" dest="/etc/os-release" tmp
@@ -37,7 +37,7 @@ brand_boot_entries() {
   local entry
   for entry in /boot/loader/entries/*.conf; do
     [[ -f "${entry}" ]] || continue
-    /usr/bin/sed -i 's/Fedora CoreOS/RudderVirt OS/g' "${entry}" 2>/dev/null || true
+    /usr/bin/sed -i 's/Fedora CoreOS/Rudder Virt OS/g' "${entry}" 2>/dev/null || true
   done
   /usr/bin/mount -o remount,ro /boot 2>/dev/null || true
 }

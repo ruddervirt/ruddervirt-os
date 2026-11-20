@@ -659,8 +659,8 @@ func TestRenderK3sConfigStepRefusesUnreadableConfig(t *testing.T) {
 		)
 		if err == nil {
 			t.Errorf("%s: RenderK3sConfigStep() err = nil, want a refusal", c.name)
-		} else if !strings.Contains(err.Error(), "refusing to overwrite") {
-			t.Errorf("%s: RenderK3sConfigStep() err = %v, want it to say it's refusing to overwrite", c.name, err)
+		} else if !strings.Contains(err.Error(), "did not overwrite") {
+			t.Errorf("%s: RenderK3sConfigStep() err = %v, want it to say it did not overwrite", c.name, err)
 		}
 		if wrote {
 			t.Errorf("%s: RenderK3sConfigStep() wrote the config anyway", c.name)

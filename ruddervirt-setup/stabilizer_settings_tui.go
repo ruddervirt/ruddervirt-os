@@ -199,19 +199,19 @@ func waitForStabilizerRolloutStepWithPoll(helmChartNamespace, helmChartName stri
 			if err := k3s.PollUntil(ch, wrapStepOutput, "Waiting for the stabilizer helm-install job", pollAttempts, pollInterval, func() bool {
 				return exec.RunPrivileged(kubectlBinPath, "-n", helmChartNamespace, "get", jobName).Run() == nil
 			}); err != nil {
-				ch <- stepOutputMsg("The change was already applied - the helm-install job just hasn't shown up within the wait window yet (k3s's helm-controller can take a while to replace an in-flight release job). Check Settings again in a few minutes.")
+				ch <- stepOutputMsg("The change is applied, but the helm-install job did not start in the wait time. The k3s helm-controller can take a long time to replace a release job that is running. Open Settings again in a few minutes.")
 				ch <- stepDoneMsg{Label: label}
 				return
 			}
 			if err := exec.RunStreamed(ch, wrapStepOutput, kubectlBinPath, "-n", helmChartNamespace, "wait", "--for=condition=complete", jobName, "--timeout=600s"); err != nil {
-				ch <- stepOutputMsg("The change was already applied - couldn't confirm the job finished within the wait window. Check Settings again in a few minutes.")
+				ch <- stepOutputMsg("The change is applied, but the job did not finish in the wait time. Open Settings again in a few minutes.")
 				ch <- stepDoneMsg{Label: label}
 				return
 			}
 			ch <- stepOutputMsg("Waiting for stabilizer to become ready again...")
 			if err := exec.RunStreamed(ch, wrapStepOutput, kubectlBinPath, "-n", stabilizer.StabilizerNamespace, "wait",
 				"--for=condition=Available", "deployment.apps/stabilizer", "--timeout=600s"); err != nil {
-				ch <- stepOutputMsg("The change was already applied - couldn't confirm stabilizer became ready again within the wait window. Check Settings again in a few minutes.")
+				ch <- stepOutputMsg("The change is applied, but stabilizer was not ready again in the wait time. Open Settings again in a few minutes.")
 			}
 			ch <- stepDoneMsg{Label: label}
 		},

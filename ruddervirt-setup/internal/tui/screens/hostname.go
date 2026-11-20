@@ -88,10 +88,10 @@ func (m HostnameModel) Update(msg tea.Msg) (HostnameModel, tea.Cmd) {
 // case.
 func (m HostnameModel) View() string {
 	s := "\n" + tui.TitleStyle.Render("Set System Hostname") + "\n\n"
-	s += "This node is still using the default hostname. Set one that\n"
-	s += "identifies it on your network before continuing - the hostname\n"
-	s += "cannot be changed once installation proceeds, so this cannot\n"
-	s += "be skipped.\n\n"
+	s += "This node uses the default hostname. Set a hostname that\n"
+	s += "identifies the node on your network. You cannot change the\n"
+	s += "hostname after the installation starts, so you cannot skip\n"
+	s += "this step.\n\n"
 	s += fmt.Sprintf("Hostname:  %s\n", m.Input.View())
 	if m.Saving {
 		s += "\n" + tui.HelpStyle.Render("Saving...") + "\n"

@@ -83,15 +83,16 @@ func (m InstallModel) ViewPlanning() string {
 // than promising either outcome.
 func (m InstallModel) ViewConfirm(steps []installsteps.Step, joinTarget string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Install") + "\n\n"
-	s += "This will restart k3s, causing a brief interruption to the\n"
+	s += "The installation restarts k3s. The Kubernetes API and the running\n"
 	if joinTarget == "" {
-		s += "Kubernetes API and any running workloads. The full process can\n"
-		s += "take 30+ minutes, mostly waiting for storage to become ready.\n"
+		s += "workloads stop for a short time. The installation can take more\n"
+		s += "than 30 minutes. Most of that time is the wait for the storage.\n"
 	} else {
-		s += "Kubernetes API and any running workloads on this node.\n\n"
-		s += fmt.Sprintf("This node joins the existing cluster at %s as an\n", joinTarget)
-		s += "additional control-plane node. Cluster-wide steps are skipped\n"
-		s += "unless a component version differs - check the plan below.\n"
+		s += "workloads on this node stop for a short time.\n\n"
+		s += fmt.Sprintf("This node joins the cluster at %s as one more\n", joinTarget)
+		s += "control-plane node. If a component version is different, the\n"
+		s += "installation runs the cluster-wide steps. If not, it skips them.\n"
+		s += "The plan below shows each step.\n"
 	}
 	s += "\nPlan:\n"
 	labelWidth := 0
@@ -123,7 +124,7 @@ func (m InstallModel) ViewConfirm(steps []installsteps.Step, joinTarget string) 
 // doc comment for why.
 func (m InstallModel) ViewInstall(visibleLines int) string {
 	return m.Pipeline.View(
-		"Installing RudderVirt...",
+		"Installing Rudder Virt OS...",
 		tui.SuccessStyle.Render("Install complete.")+" "+tui.HelpStyle.Render("Press Esc to return to menu."),
 		tui.ErrorStyle.Render("Install failed.")+" "+tui.HelpStyle.Render("Press Esc to return to menu."),
 		visibleLines,

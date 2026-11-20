@@ -35,6 +35,14 @@ import (
 // hardcoded list silently omits new ones and the writers (this tool, the
 // cloud UI, stabilizer's own Go handler) stop agreeing about what exists.
 
+// ReleaseRestartWarning is the warning that the CLI and the TUI show before
+// a change that restarts the stabilizer release. Both use this one constant
+// so that the text stays the same.
+const ReleaseRestartWarning = "This change restarts the full release: stabilizer, vncauthproxy, the\n" +
+	"aileron operator, and the VNC gateway. The restart takes 30 to 90 seconds.\n" +
+	"During that time, the consoles disconnect and the cloud UI cannot reach\n" +
+	"the zone. Running VMs continue to run.\n"
+
 //go:embed stabilizer-settings.yaml
 var stabilizerSettingsYAML []byte
 

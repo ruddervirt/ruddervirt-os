@@ -71,7 +71,7 @@ func TestInstallModelViewConfirm(t *testing.T) {
 	if !strings.Contains(out, "Step one") || !strings.Contains(out, "Step two") {
 		t.Errorf("ViewConfirm() = %q, want both step labels", out)
 	}
-	if !strings.Contains(out, "30+ minutes") {
+	if !strings.Contains(out, "than 30 minutes") {
 		t.Errorf("ViewConfirm() = %q, want the full-install preamble when not joining", out)
 	}
 	if !strings.Contains(out, "will do X") {
@@ -180,10 +180,10 @@ func TestInstallModelViewConfirmJoining(t *testing.T) {
 	if !strings.Contains(out, "https://10.0.0.5:6443") {
 		t.Errorf("ViewConfirm() = %q, want the joined cluster named", out)
 	}
-	if !strings.Contains(out, "additional control-plane node") {
+	if !strings.Contains(out, "as one more\ncontrol-plane node") {
 		t.Errorf("ViewConfirm() = %q, want the control-plane-join wording", out)
 	}
-	if strings.Contains(out, "30+ minutes") {
+	if strings.Contains(out, "30 minutes") {
 		t.Errorf("ViewConfirm() = %q, want the full-install duration warning dropped when joining", out)
 	}
 }

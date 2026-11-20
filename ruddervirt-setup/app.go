@@ -924,7 +924,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					if state.JobActive {
-						m.settingsError = fmt.Sprintf("a stabilizer release operation is already in progress (helm-install-%s job is active) - wait for it to finish and try again", state.HelmChartName)
+						m.settingsError = fmt.Sprintf("a stabilizer release operation is already running (job helm-install-%s). Wait until it finishes, then try again", state.HelmChartName)
 						return m, nil
 					}
 					if _, _, editable := stabilizerSettingRowDisplay(def, state); !editable {

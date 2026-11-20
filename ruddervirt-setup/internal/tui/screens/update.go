@@ -414,9 +414,9 @@ func (m UpdateModel) ViewChecking() string {
 func (m UpdateModel) ViewConfirm() string {
 	s := "\n" + tui.TitleStyle.Render("Update ruddervirt-setup") + "\n\n"
 	s += fmt.Sprintf("Current version: %s\nLatest version:  %s\n", versionspkg.Version, m.LatestVersion)
-	s += "\nThis will download and verify (SHA256) the new binary, then\n"
-	s += "replace /usr/local/bin/ruddervirt-setup. The menu will restart\n"
-	s += "on the new version afterward.\n"
+	s += "\nThe update downloads the new binary and makes sure that its SHA256\n"
+	s += "checksum is correct. Then it replaces /usr/local/bin/ruddervirt-setup\n"
+	s += "and starts the menu again on the new version.\n"
 	s += fmt.Sprintf("\n%s\n  %s\n", tui.HelpStyle.Render("Type \"yes\" to proceed, or Esc to cancel:"), m.ConfirmInput.View())
 	if m.ConfirmError != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render(m.ConfirmError))

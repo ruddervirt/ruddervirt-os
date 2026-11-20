@@ -74,10 +74,9 @@ func TestCompareSemver(t *testing.T) {
 	}
 }
 
-// TestNewerVersion covers the single reconciliation rule the multi-node
-// upgrade path rests on: a node's configured version and the version read
-// back off the live cluster are merged by taking the newer, so a stale
-// config is repaired upward and an operator's pick is never undone.
+// TestNewerVersion tests the merge rule for multi-node upgrades. The merge
+// keeps the newer of the configured version and the cluster version. An old
+// configuration moves up, and a version that the operator selected stays.
 func TestNewerVersion(t *testing.T) {
 	cases := []struct {
 		name string

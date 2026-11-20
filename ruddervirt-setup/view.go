@@ -13,20 +13,20 @@ import (
 // whichever of the "Adopt to ruddervirt.com" wizard's plain-text input
 // screens m.current currently is (screenStabilizerZone/NatsPassword/
 // Nebula) - factored out since those screens share an identical
-// single-field layout. Every value here is provided by ruddervirt, not
-// operator-chosen, so the help text is just "enter the value provided by
-// ruddervirt for X", not a description of what X does.
+// single-field layout. Rudder Virt gives each value here. The operator does
+// not choose them, so the help text names the value and does not
+// describe what it does.
 func stabilizerFieldScreenInfo(m model) (title, label string, input textinput.Model, help string) {
 	switch m.current {
 	case screenStabilizerZone:
 		return "Adopt to ruddervirt.com: Zone Name", "Zone name", m.stabilizerAdopt.ZoneInput,
-			"Enter the value provided by ruddervirt for zone name.\n\n"
+			"Enter the zone name that Rudder Virt gave you.\n\n"
 	case screenStabilizerNatsPassword:
 		return "Adopt to ruddervirt.com: NATS Password", "NATS password", m.stabilizerAdopt.NatsPasswordInput,
-			"Enter the value provided by ruddervirt for the NATS password.\n\n"
+			"Enter the NATS password that Rudder Virt gave you.\n\n"
 	case screenStabilizerNebula:
 		return "Adopt to ruddervirt.com: Nebula Mesh Config", "Path or URL", m.stabilizerAdopt.NebulaInput,
-			"Enter the value (a local file path or http(s):// URL) provided by\nruddervirt for the nebula mesh config.\n\n"
+			"Enter the Nebula mesh configuration that Rudder Virt gave you.\nUse a local file path or an http(s):// URL.\n\n"
 	default:
 		return "", "", textinput.Model{}, ""
 	}

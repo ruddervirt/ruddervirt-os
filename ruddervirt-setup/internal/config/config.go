@@ -407,7 +407,7 @@ func clusterVersionFloor(key, configured string, versions VersionCache) string {
 
 var SettingFields = []SettingField{
 	{
-		Key: "network.interface_name", Label: "Local network-interface (internet-facing)", NetworkSetup: true,
+		Key: "network.interface_name", Label: "Network interface (internet-facing)", NetworkSetup: true,
 		Get: func(c *Config) string { return c.Network.InterfaceName },
 		Options: func(c *Config, versions VersionCache) []string {
 			ifaces, _ := network.ListNetworkInterfaces()
@@ -626,7 +626,7 @@ var SettingFields = []SettingField{
 	},
 	{
 		// UNAUTHENTICATED when on - see AileronUIEnabled's doc comment.
-		Key: "system.aileron_ui_enabled", Label: "Aileron UI (unauthenticated)",
+		Key: "system.aileron_ui_enabled", Label: "Aileron UI (no login required)",
 		Get: func(c *Config) string {
 			if c.System.AileronUIEnabled {
 				return "on"

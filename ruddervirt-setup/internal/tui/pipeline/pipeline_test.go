@@ -194,7 +194,7 @@ func TestHandleEscArmsThenAborts(t *testing.T) {
 	if !m.AbortArmed || exec.Aborted() {
 		t.Fatalf("first Esc: AbortArmed=%v Aborted()=%v, want armed and NOT yet aborted", m.AbortArmed, exec.Aborted())
 	}
-	if out := m.View("t", "", "", 20); !strings.Contains(out, "Press Esc again to abort") {
+	if out := m.View("t", "", "", 20); !strings.Contains(out, "Press Esc again to stop") {
 		t.Errorf("armed view = %q, want the confirm-abort prompt", out)
 	}
 	m = m.Disarm()

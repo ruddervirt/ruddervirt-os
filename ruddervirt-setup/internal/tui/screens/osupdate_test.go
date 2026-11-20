@@ -29,7 +29,7 @@ func TestOSUpdateModelPipelineWiringAdvancesToDone(t *testing.T) {
 		t.Fatal("Pipeline.Done = false, want true after both steps succeed")
 	}
 	out := m.View(10)
-	if !strings.Contains(out, "Staged. Reboot to switch into the new deployment.") {
+	if !strings.Contains(out, "The update is ready. Reboot to start the new OS version.") {
 		t.Errorf("View() = %q, want the success message", out)
 	}
 	if !strings.Contains(out, "Press r to reboot now, or Esc to return to Update.") {

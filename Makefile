@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Single entrypoint for RudderVirt OS development (replaces the old local-build.sh).
+# Single entrypoint for Rudder Virt OS development (replaces the old local-build.sh).
 #
 #   make iso              # build the installer ISO -> out/ruddervirt-install-dev-x86_64.iso
 #   make iso VERSION=v1   # custom version string in the filename

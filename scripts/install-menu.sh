@@ -125,7 +125,7 @@ while read -r name type; do
   labels+=("${name}  ${size}  ${model}  serial: ${serial}")
 done < <(/usr/bin/lsblk -dpno NAME,TYPE)
 
-banner "RudderVirt installer: choose the installation disk"
+banner "Rudder Virt OS installer: select the installation disk"
 say "WARNING: the chosen disk will be COMPLETELY ERASED."
 say ""
 

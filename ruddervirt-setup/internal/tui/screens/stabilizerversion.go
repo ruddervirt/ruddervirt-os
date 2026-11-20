@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 
+	"ruddervirt-setup/internal/stabilizer/settings"
 	"ruddervirt-setup/internal/tui"
 	"ruddervirt-setup/internal/tui/pipeline"
 )
@@ -78,15 +79,12 @@ func (m StabilizerVersionModel) ViewConfirm(current string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Version Change") + "\n\n"
 	s += fmt.Sprintf("%s -> %s\n", current, m.Target)
 	if len(m.ClearedPins) > 0 {
-		s += "\nAlso clearing these redundant image pins (restating this release's own tag):\n"
+		s += "\nThis change also removes these image pins. Each one sets the tag that\nthe release already uses:\n"
 		for _, p := range m.ClearedPins {
 			s += "  " + p + "\n"
 		}
 	}
-	s += "\nApplying this RESTARTS THE WHOLE RELEASE: stabilizer, vncauthproxy, the\n"
-	s += "aileron operator, and the VNC gateway all restart (roughly 30-90 seconds).\n"
-	s += "Consoles drop and the zone goes quiet to the cloud UI during that window.\n"
-	s += "Running VMs are NOT affected. This is not a hot-reload.\n"
+	s += "\n" + settings.ReleaseRestartWarning
 	s += fmt.Sprintf("\n%s\n  %s\n", tui.HelpStyle.Render("Type \"yes\" to proceed, or Esc to cancel:"), m.ConfirmInput.View())
 	if m.ConfirmError != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render(m.ConfirmError))

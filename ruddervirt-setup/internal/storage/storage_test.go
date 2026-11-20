@@ -232,8 +232,8 @@ func TestPrepareStorageDevice(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PrepareStorageDevice(rook-ceph) err = %v, want nil", err)
 		}
-		if !strings.Contains(strings.Join(drainTestStrings(ch), "\n"), "nothing to prepare") {
-			t.Error("expected a 'nothing to prepare' message for rook-ceph")
+		if !strings.Contains(strings.Join(drainTestStrings(ch), "\n"), "needs no preparation") {
+			t.Error("expected a 'needs no preparation' message for rook-ceph")
 		}
 	})
 }

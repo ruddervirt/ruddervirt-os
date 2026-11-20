@@ -174,7 +174,7 @@ func (m Model) HandleEsc() Model {
 		exec.AbortSteps()
 		m.AbortArmed = false
 		m.Aborting = true
-		m.Logs = append(m.Logs, "Aborting - stopping the running command...")
+		m.Logs = append(m.Logs, "Stopping the running command...")
 	default:
 		m.AbortArmed = true
 	}
@@ -215,11 +215,11 @@ func (m Model) View(title, doneMsg, failedMsg string, visibleLines int) string {
 		s += "\n" + tui.HelpStyle.Render(fmt.Sprintf("Running: %s...", m.Steps[m.Idx].Label)) + "\n"
 		switch {
 		case m.Aborting:
-			s += tui.ErrorStyle.Render("Aborting - waiting for the current command to stop.") + " " +
-				tui.HelpStyle.Render("Esc again to abandon it.") + "\n"
+			s += tui.ErrorStyle.Render("Stopping. The current command did not stop yet.") + " " +
+				tui.HelpStyle.Render("Press Esc again to stop waiting.") + "\n"
 		case m.AbortArmed:
-			s += tui.ErrorStyle.Render("Press Esc again to abort.") + " " +
-				tui.HelpStyle.Render("The running command is stopped and no further steps run; any other key continues.") + "\n"
+			s += tui.ErrorStyle.Render("Press Esc again to stop.") + " " +
+				tui.HelpStyle.Render("This stops the running command and all remaining steps. Press any other key to continue.") + "\n"
 		default:
 			s += tui.HelpStyle.Render("Esc: abort") + "\n"
 		}

@@ -45,7 +45,7 @@ func prepareStorageStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	if status.K3sServiceActive() {
 		if detected, ok := storage.DetectClusterEngine(kubectlBinPath); ok && detected != cfg.Storage.Engine {
 			ch <- stepDoneMsg{Label: label, Err: fmt.Errorf(
-				"this cluster already runs the %q storage engine, but this node is configured for %q - set \"Storage engine\" to %q under Settings -> Advanced, then re-apply",
+				"this cluster runs the %q storage engine, but this node uses %q. Set \"Storage engine\" to %q in Settings -> Advanced, then apply again",
 				detected, cfg.Storage.Engine, detected)}
 			return
 		}

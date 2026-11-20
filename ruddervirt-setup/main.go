@@ -57,7 +57,7 @@ func main() {
 		// SIGTERMed commands time to actually exit, so leaving the menu
 		// never leaves an install command running orphaned behind it.
 		if execpkg.Aborted() && !execpkg.WaitForAbortedCommands(15*time.Second) {
-			fmt.Println("Warning: a step command didn't stop within 15s and may still be running.")
+			fmt.Println("Warning: A step command did not stop in 15 seconds. It is possibly still running.")
 		}
 		if err != nil {
 			fmt.Printf("Error: %v\n", err)
@@ -77,7 +77,7 @@ func main() {
 			fmt.Println("\nUpdate installed. Restarting into the new version...")
 			if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
 				fmt.Printf("Could not restart %s: %v\n", exe, err)
-				fmt.Println("The update was installed; it will take effect next login.")
+				fmt.Println("The update is installed. It starts at your next login.")
 			}
 		default:
 			return

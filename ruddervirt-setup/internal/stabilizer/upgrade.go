@@ -111,13 +111,13 @@ func checkStabilizerVersionTransition(current, target string, allowDowngradeRequ
 	}
 
 	if cur[0] != tgt[0] {
-		return fmt.Errorf("refusing a cross-major version change (%s -> %s) - this isn't done from here; coordinate with selfhosted@ruddervirt.com", current, target)
+		return fmt.Errorf("cannot change the major version from %s to %s in ruddervirt-setup. Contact selfhosted@ruddervirt.com", current, target)
 	}
 	if compareStabilizerChartVersion(tgt, cur) >= 0 {
 		return nil
 	}
 	if !allowDowngradeRequest || !allowDowngradeCluster {
-		return fmt.Errorf("refusing a downgrade (%s -> %s) - downgrades aren't offered from here; coordinate with selfhosted@ruddervirt.com if you are sure", current, target)
+		return fmt.Errorf("ruddervirt-setup does not offer a downgrade from %s to %s. If you must downgrade, contact selfhosted@ruddervirt.com", current, target)
 	}
 	return nil
 }
@@ -202,7 +202,7 @@ func classifyStabilizerImagePins(effective map[string]any, currentVersion string
 			cleared = append(cleared, dotted)
 			continue
 		}
-		return nil, fmt.Errorf("%s is pinned to %q, which is not this release's tag (%s) - a version bump would move everything else and leave that image behind. Clear it on the box (install.sh), or coordinate with selfhosted@ruddervirt.com",
+		return nil, fmt.Errorf("%s is pinned to %q, but the release tag is %s. A version change moves all other images and leaves this image on the old tag. Remove the pin with install.sh on the host, or contact selfhosted@ruddervirt.com",
 			dotted, value, currentVersion)
 	}
 	return cleared, nil
@@ -246,13 +246,13 @@ func StabilizerVersionPickerOptions(aileronTags []string, currentVersion string)
 // release's chart must match its own allowedChart.
 func preflightStabilizerVersionUpgrade(state *settings.StabilizerSettingsState) error {
 	if !state.SelfUpgradeEnabled {
-		return fmt.Errorf("self-upgrade is disabled on this cluster (chart value selfUpgrade.enabled) - coordinate with selfhosted@ruddervirt.com")
+		return fmt.Errorf("self-upgrade is off on this cluster (chart value selfUpgrade.enabled). Contact selfhosted@ruddervirt.com")
 	}
 	if state.JobActive {
-		return fmt.Errorf("a stabilizer release operation is already in progress (helm-install-%s job is active) - wait for it to finish and try again", state.HelmChartName)
+		return fmt.Errorf("a stabilizer release operation is already running (job helm-install-%s). Wait until it finishes, then try again", state.HelmChartName)
 	}
 	if state.HasLocalChartContent {
-		return fmt.Errorf("this release was installed from a local chart (spec.chartContent) - a version change isn't done from here")
+		return fmt.Errorf("this release uses a local chart (spec.chartContent). ruddervirt-setup cannot change its version")
 	}
 	if state.AllowedChart != "" && state.DeclaredChart != "" && state.DeclaredChart != state.AllowedChart {
 		return fmt.Errorf("refusing to modify a release whose chart is %q (expected %q)", state.DeclaredChart, state.AllowedChart)

@@ -136,11 +136,11 @@ func (m PasswordModel) ViewCheck() string {
 func (m PasswordModel) ViewChange() string {
 	s := "\n" + tui.TitleStyle.Render("Change Admin Password") + "\n\n"
 	if m.State == password.AdminPasswordUnset {
-		s += "The admin account currently has no password at all, so anyone at\n"
-		s += "the console can log in. Set one before continuing to configure.\n\n"
+		s += "The admin account has no password. Anyone at the console can\n"
+		s += "log in. Set a password before you continue.\n\n"
 	} else {
-		s += "This node is still using the well-known default password. Set a\n"
-		s += "new admin password before continuing to configure.\n\n"
+		s += "This node uses the default password, which is public. Set a\n"
+		s += "new admin password before you continue.\n\n"
 	}
 	if !m.ConfirmFocus {
 		s += fmt.Sprintf("New password:      %s\n", m.NewInput.View())

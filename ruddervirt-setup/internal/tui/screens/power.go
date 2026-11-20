@@ -92,8 +92,8 @@ func (m PowerModel) ViewOptions() string {
 // struct doc).
 func (m PowerModel) ViewConfirm() string {
 	s := "\n" + tui.TitleStyle.Render("Confirm reboot") + "\n\n"
-	s += "This host will be restarted. Every VM running here stops immediately,\n"
-	s += "and consoles/the cloud UI go quiet until it's back up.\n"
+	s += "The host restarts. All VMs on this host stop immediately. The\n"
+	s += "consoles and the cloud UI do not respond until the host runs again.\n"
 	s += fmt.Sprintf("\n%s\n  %s\n", tui.HelpStyle.Render(`Type "yes" to reboot, or Esc to cancel:`), m.ConfirmInput.View())
 	if m.ConfirmError != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render(m.ConfirmError))
@@ -110,7 +110,7 @@ func (m PowerModel) ViewConfirm() string {
 func (m PowerModel) ViewApply(visibleLines int) string {
 	return m.Pipeline.View(
 		"Rebooting...",
-		tui.SuccessStyle.Render("Reboot initiated.")+" "+tui.HelpStyle.Render("This session will disconnect shortly."),
+		tui.SuccessStyle.Render("The host is rebooting.")+" "+tui.HelpStyle.Render("This session disconnects soon."),
 		tui.ErrorStyle.Render("Reboot failed.")+" "+tui.HelpStyle.Render("Press Esc to return to Power options."),
 		visibleLines,
 	)

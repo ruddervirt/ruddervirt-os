@@ -224,14 +224,14 @@ func PrepareStorageDevice(engine string, ch chan<- exec.StepMsg, wrap func(line 
 			ch <- wrap(fmt.Sprintf("Storage device already prepared for %s", engine))
 			return nil
 		}
-		return fmt.Errorf("storage engine is locked to %q (disk already prepared) - reinstall the OS to switch to %q", applied, engine)
+		return fmt.Errorf("the disk is already prepared for the %q storage engine. To use %q, reinstall the OS", applied, engine)
 	}
 
 	switch engine {
 	case "rook-ceph":
 		// Rook-Ceph discovers the raw partition itself (see the
 		// useAllDevices patch in manifests/rook-ceph/overlays/ruddervirt).
-		ch <- wrap("Rook-Ceph uses the raw device directly - nothing to prepare")
+		ch <- wrap("Rook-Ceph uses the raw device. The device needs no preparation.")
 	case "longhorn":
 		device, err := storagePartitionPath()
 		if err != nil {

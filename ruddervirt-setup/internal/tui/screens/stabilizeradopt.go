@@ -104,10 +104,10 @@ func (m StabilizerAdoptModel) ViewAileronCheck() string {
 // ViewWarning renders screenStabilizerWarning.
 func (m StabilizerAdoptModel) ViewWarning() string {
 	s := "\n" + tui.TitleStyle.Render("Adopt to ruddervirt.com") + "\n\n"
-	s += tui.ErrorStyle.Render("This cannot be done without coordination from selfhosted@ruddervirt.com.") + "\n\n"
-	s += "ruddervirt needs to provide secrets (zone name, NATS password, and a\n"
-	s += "Nebula mesh config) before this will work - contact\n"
-	s += "selfhosted@ruddervirt.com first if you haven't already.\n"
+	s += tui.ErrorStyle.Render("Do not continue before you contact selfhosted@ruddervirt.com.") + "\n\n"
+	s += "Rudder Virt must first give you three secrets: the zone name, the\n"
+	s += "NATS password, and the Nebula mesh configuration. If you do not\n"
+	s += "have them, send an email to selfhosted@ruddervirt.com.\n"
 	s += "\n" + tui.HintBar([2]string{"Enter", "continue"}, [2]string{"Esc", "cancel"}) + "\n"
 	return s
 }
@@ -141,17 +141,18 @@ func (m StabilizerAdoptModel) ViewPlanning() string {
 func (m StabilizerAdoptModel) ViewConfirm(zone string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Adoption to ruddervirt.com") + "\n\n"
 	s += fmt.Sprintf("Zone: %s\nNATS: %s\nNATS user: %s (= zone name)\n\n", zone, stabilizer.DefaultStabilizerNatsURL, zone)
-	s += fmt.Sprintf("This will create the %s and %s Secrets in %s, then:\n", stabilizer.NatsAuthSecretName, stabilizer.NebulaSecretName, stabilizer.StabilizerNamespace)
+	s += "This step does these actions:\n"
+	s += fmt.Sprintf("  1. Creates the %s and %s Secrets in %s.\n", stabilizer.NatsAuthSecretName, stabilizer.NebulaSecretName, stabilizer.StabilizerNamespace)
 	if m.WillAdopt {
-		s += "  adopt the existing standalone Aileron release - its operator,\n"
-		s += "  vncgateway, and UI Deployments will be deleted and recreated\n"
-		s += "  (a few seconds of console/API disruption; running VMs are\n"
-		s += "  unaffected).\n"
+		s += "  2. Takes control of the standalone Aileron release. It deletes and\n"
+		s += "     creates again the operator, vncgateway, and UI Deployments. The\n"
+		s += "     consoles and the API stop for a few seconds. Running VMs\n"
+		s += "     continue to run.\n"
 	} else {
-		s += "  install stabilizer fresh (no standalone Aileron release was found\n"
-		s += "  to adopt).\n"
+		s += "  2. Installs stabilizer new. There is no standalone Aileron release\n"
+		s += "     to take control of.\n"
 	}
-	s += "then apply the stabilizer chart and wait for it to become ready.\n"
+	s += "  3. Applies the stabilizer chart and waits until it is ready.\n"
 	s += fmt.Sprintf("\n%s\n  %s\n", tui.HelpStyle.Render("Type \"yes\" to proceed, or Esc to cancel:"), m.ConfirmInput.View())
 	if m.ConfirmError != "" {
 		s += fmt.Sprintf("\n%s\n", tui.ErrorStyle.Render(m.ConfirmError))

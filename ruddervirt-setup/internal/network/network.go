@@ -3,6 +3,7 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -97,10 +98,14 @@ func ListNetworkInterfaces() ([]string, error) {
 // reach this node: the configured static IP when addressing is static, or
 // whatever IPv4 address is currently live on the interface (e.g. a DHCP
 // lease) otherwise. Always derived fresh, never stored.
+// errStaticIncomplete is the error for static addressing without an IP
+// address, a prefix, or a gateway.
+var errStaticIncomplete = errors.New("static addressing needs an IP address, a prefix, and a gateway. Set them in Settings")
+
 func ResolveLocalIP(n NetworkConfig) (string, error) {
 	if n.Addressing == "static" {
 		if strings.TrimSpace(n.StaticIP) == "" {
-			return "", fmt.Errorf("static addressing selected but no static IP is set")
+			return "", fmt.Errorf("static addressing is selected, but no static IP address is set. Set it in Settings")
 		}
 		return n.StaticIP, nil
 	}
@@ -136,14 +141,14 @@ func ResolveNetworkForInstall(n *NetworkConfig) error {
 	if strings.TrimSpace(n.InterfaceName) == "" {
 		iface, err := DetectDefaultInterface()
 		if err != nil {
-			return fmt.Errorf("no network interface detected (no default route found) - set one manually in Settings before installing")
+			return fmt.Errorf("no network interface found because there is no default route. Before you install, set the interface in Settings")
 		}
 		n.InterfaceName = iface
 	}
 
 	if n.Addressing == "static" {
 		if strings.TrimSpace(n.StaticIP) == "" || n.Prefix <= 0 || strings.TrimSpace(n.Gateway) == "" {
-			return fmt.Errorf("static IP addressing is selected but IP/prefix/gateway aren't fully set - configure them in Settings")
+			return errStaticIncomplete
 		}
 	}
 
@@ -189,7 +194,7 @@ func ApplyNetworkConfig(n NetworkConfig) error {
 	switch n.Addressing {
 	case "static":
 		if strings.TrimSpace(n.StaticIP) == "" || n.Prefix <= 0 || strings.TrimSpace(n.Gateway) == "" {
-			return fmt.Errorf("static addressing requires IP, prefix, and gateway to be set")
+			return errStaticIncomplete
 		}
 		args = []string{
 			"con", "mod", conName,

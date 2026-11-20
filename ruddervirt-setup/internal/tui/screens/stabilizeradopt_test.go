@@ -66,7 +66,7 @@ func TestStabilizerAdoptModelViewConfirm(t *testing.T) {
 		if !strings.Contains(out, "zone-a") {
 			t.Errorf("ViewConfirm() = %q, want the zone shown", out)
 		}
-		if !strings.Contains(out, "adopt the existing standalone Aileron release") {
+		if !strings.Contains(out, "Takes control of the standalone Aileron release") {
 			t.Errorf("ViewConfirm() = %q, want the adopt-existing copy", out)
 		}
 		if !strings.Contains(out, "boom") {
@@ -77,7 +77,7 @@ func TestStabilizerAdoptModelViewConfirm(t *testing.T) {
 	t.Run("installing fresh", func(t *testing.T) {
 		m := StabilizerAdoptModel{WillAdopt: false, ConfirmInput: confirmInput}
 		out := m.ViewConfirm("zone-a")
-		if !strings.Contains(out, "install stabilizer fresh") {
+		if !strings.Contains(out, "Installs stabilizer new") {
 			t.Errorf("ViewConfirm() = %q, want the fresh-install copy", out)
 		}
 	})

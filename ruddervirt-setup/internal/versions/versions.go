@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package versions holds the generic semver-ish comparison infrastructure
-// shared well beyond KubeVirt/CDI (originally kubevirt.go): parsing/
-// comparing strict vMAJOR.MINOR.PATCH tags, and the hand-curated
-// supported-versions.yaml allowlist. KubeVirt/CDI-specific logic (manifest
-// download, CRD-presence validation) stays in internal/kubevirt.
+// Package versions parses and compares strict vMAJOR.MINOR.PATCH tags. It
+// also loads supported-versions.yaml, the allowlist of versions that
+// maintainers edit by hand. The KubeVirt and CDI logic (manifest download,
+// CRD checks) is in internal/kubevirt.
 package versions
 
 import (
@@ -21,9 +20,7 @@ import (
 //go:embed supported-versions.yaml
 var supportedVersionsYAML []byte
 
-// SupportedVersions is parsed once at startup from the embedded
-// supported-versions.yaml - see that file for why this is curated by hand
-// rather than fetched live like k3s's version list.
+// supportedVersionsFile is the shape of supported-versions.yaml.
 type supportedVersionsFile struct {
 	KubeVirt []string `yaml:"kubevirt"`
 	CDI      []string `yaml:"cdi"`
@@ -31,11 +28,16 @@ type supportedVersionsFile struct {
 	Multus   []string `yaml:"multus"`
 }
 
+// SupportedVersions is parsed once at startup from the embedded
+// supported-versions.yaml. The file lists only the versions that Rudder Virt
+// tested, so maintainers edit it by hand. The k3s picker is different: it
+// downloads the release tags from GitHub. Add a version to the file only
+// after it passes the tests, not when it is released upstream.
 var SupportedVersions supportedVersionsFile
 
 func init() {
-	// Compiled in, not user input - a parse failure means a build-time
-	// bug, so fail loudly rather than leave the version pickers empty.
+	// The file is compiled in, so a parse failure is a build bug. Panic so
+	// that the version pickers are not empty.
 	if err := yaml.Unmarshal(supportedVersionsYAML, &SupportedVersions); err != nil {
 		panic(fmt.Sprintf("ruddervirt-setup/internal/versions/supported-versions.yaml failed to parse: %v", err))
 	}
@@ -47,12 +49,11 @@ type parsedSemver struct {
 	major, minor, patch int
 }
 
-// ParseSemver accepts a strict vMAJOR.MINOR.PATCH tag, optionally padded
-// with leading/trailing whitespace - anything with a -rc/-alpha/-beta
-// suffix, a +build suffix, or any other shape fails to parse. This is a
-// separate, simpler comparator from internal/k3s's ParseK3sVersion/
-// CompareK3sVersions, which has to handle k3s's `+k3sBUILD` suffix and
-// treat -rcN as valid-but-lesser (see this package's doc comment).
+// ParseSemver accepts a strict vMAJOR.MINOR.PATCH tag. Whitespace before or
+// after the tag is allowed. A tag with a -rc, -alpha, -beta, or +build
+// suffix, or with any other shape, does not parse. ParseK3sVersion and
+// CompareK3sVersions in internal/k3s are separate. They accept the k3s
+// `+k3sBUILD` suffix and sort an -rcN tag before its release.
 func ParseSemver(v string) (parsedSemver, bool) {
 	m := semverPattern.FindStringSubmatch(strings.TrimSpace(v))
 	if m == nil {
@@ -65,8 +66,9 @@ func ParseSemver(v string) (parsedSemver, bool) {
 	return p, true
 }
 
-// CompareSemver returns >0 if a > b, 0 if equal, <0 if a < b (ok is false
-// if either doesn't match the strict vMAJOR.MINOR.PATCH shape).
+// CompareSemver returns a positive number if a > b, 0 if a == b, and a
+// negative number if a < b. ok is false if a or b is not a strict
+// vMAJOR.MINOR.PATCH tag.
 func CompareSemver(a, b string) (int, bool) {
 	pa, ok := ParseSemver(a)
 	if !ok {
@@ -86,9 +88,9 @@ func CompareSemver(a, b string) (int, bool) {
 }
 
 // SupportedVersionsAtLeast returns the entries of all that are >= floor,
-// sorted newest-first, so a downgrade is never offered. floor is the
-// currently configured value rather than a live installed-version check,
-// since that would silently no-op before the very first install.
+// newest first, so that the picker never offers a downgrade. floor is the
+// configured value, not the installed version. Before the first install,
+// there is no installed version, and that check would do nothing.
 func SupportedVersionsAtLeast(all []string, floor string) []string {
 	var available []string
 	for _, v := range all {
@@ -105,23 +107,23 @@ func SupportedVersionsAtLeast(all []string, floor string) []string {
 	return available
 }
 
-// NewerVersion returns whichever of a and b is the newer strict-semver tag,
-// treating an empty string as "unknown" (so the other wins) and a
-// non-parseable tag as "keep a". It exists so a *configured* version and a
-// version read back from the live cluster can be reconciled by one rule
-// everywhere - the Update screen's picker floor and the version persisted
-// into this node's config. The install steps deliberately don't use it to
-// pick a version: they apply what's configured, and fail rather than
-// silently adopt the cluster's version when the two disagree in a way the
-// operator didn't see (see package main's clusterVersionConflict).
+// NewerVersion returns the newer of the strict-semver tags a and b. An empty
+// string means "unknown", so the other tag wins. If a tag does not parse,
+// NewerVersion returns a.
 //
-// Monotonic by construction, which is what makes that reconciliation safe
-// on a multi-node cluster: it can raise a node's stale configured version
-// to what the cluster really runs, but can never lower a version the
-// operator just picked (their pick is always >= the cluster's, since the
-// picker floors at it). Without this, a node whose config predates an
-// upgrade performed from a different node would re-apply its own older
-// version and downgrade the cluster.
+// Two places use it to merge the configured version with the version that
+// runs on the cluster. These are the lowest version in the Update screen
+// picker and the version saved in the configuration of this node. The
+// install steps do not use it. They apply the configured version, and they
+// fail if it differs from the cluster version in a way that the operator did
+// not see (see clusterVersionConflict in package main).
+//
+// The result is never lower than either input. This makes the merge safe on
+// a multi-node cluster. It can raise an old configured version to the
+// version that the cluster runs. It cannot lower a version that the operator
+// selected, because the picker starts at the cluster version. Without this
+// rule, a node with an old configuration can apply its older version again
+// after another node upgraded the cluster. That downgrades the cluster.
 func NewerVersion(a, b string) string {
 	if a == "" {
 		return b

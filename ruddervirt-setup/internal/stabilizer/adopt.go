@@ -270,7 +270,7 @@ func filterLiveManifest(ch chan<- installsteps.StepMsg, kubectlBin string, docs 
 		live = append(live, doc)
 	}
 	if len(skipped) > 0 {
-		ch <- installsteps.StepOutputMsg(fmt.Sprintf("Skipping %d rendered resource(s) absent on this cluster (the merged install will create them fresh): %s", len(skipped), strings.Join(skipped, ", ")))
+		ch <- installsteps.StepOutputMsg(fmt.Sprintf("%d rendered resources are not on this cluster. The merged install creates them: %s", len(skipped), strings.Join(skipped, ", ")))
 	}
 	return strings.Join(live, "\n---"), nil
 }

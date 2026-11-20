@@ -470,7 +470,7 @@ func RenderK3sConfigStep(netCfg network.NetworkConfig, ch chan<- exec.StepMsg, w
 	// Fail loudly instead - the plan preview warns about this before Apply
 	// (see planConfigReadProblem, k3s_bridge.go).
 	if _, err := ReadMembership(readFile, outputPath); err != nil {
-		return fmt.Errorf("refusing to overwrite %s: %w - fix or remove it, then re-apply", outputPath, err)
+		return fmt.Errorf("did not overwrite %s: %w. Fix or remove the file, then apply again", outputPath, err)
 	}
 
 	if operatorOwned, reason := ConfigIsOperatorOwned(readFile); operatorOwned {
@@ -854,7 +854,7 @@ func PrepareK3sStep(
 	// hand-edited config would still re-apply ruddervirt-setup's own
 	// "aileron" HelmChart, fighting stabilizer for ownership.
 	if stabilizerPresent() {
-		ch <- wrap("Aileron is managed by stabilizer - skipping")
+		ch <- wrap("Stabilizer manages Aileron. Skipping this step.")
 	} else {
 		ch <- wrap("Applying aileron...")
 		if err := applyAileronFn(ch, kubectlBin, aileronVersion, aileronUIEnabled); err != nil {

@@ -208,13 +208,13 @@ func clusterVersionConflict(cfg config.Config, live map[string]string, keys ...s
 		name := strings.TrimPrefix(key, "versions.")
 		if seen := cfg.ClusterBaseline[key]; seen != "" {
 			if seen != running {
-				return fmt.Errorf("%s changed on the cluster while this session was open (%s -> %s), likely upgraded from another node - aborting before applying %s %s; restart ruddervirt-setup to load the cluster's current versions and try again",
+				return fmt.Errorf("%s changed on the cluster from %s to %s while this session was open. Another node probably upgraded it. %s %s was not applied. Restart ruddervirt-setup to load the current cluster versions, then try again",
 					name, seen, running, name, desired)
 			}
 			continue
 		}
 		if cmp, ok := versionspkg.CompareSemver(desired, running); ok && cmp < 0 {
-			return fmt.Errorf("%s: the cluster runs %s, newer than this node's %s - refusing to downgrade; restart ruddervirt-setup to load the cluster's current versions and try again",
+			return fmt.Errorf("%s: the cluster runs %s, which is newer than %s on this node. ruddervirt-setup does not downgrade. Restart ruddervirt-setup to load the current cluster versions, then try again",
 				name, running, desired)
 		}
 	}

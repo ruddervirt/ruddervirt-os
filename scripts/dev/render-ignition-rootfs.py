@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
 # Render the files declared in an Ignition config into a directory tree, so the
-# files RudderVirt OS injects via server.bu can be overlaid into the Layer-2 test
+# files Rudder Virt OS injects via server.bu can be overlaid into the Layer-2 test
 # container (`make test-container`). This reads the *generated* Ignition — the same
 # artifact embedded in the ISO — so the test environment never drifts from what
 # actually ships.
