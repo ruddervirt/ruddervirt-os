@@ -27,8 +27,8 @@ func TestParseShadowHash(t *testing.T) {
 		},
 		{"changed password", "admin:$6$othersalt$abcdef:19700:0:99999:7:::", "$6$othersalt$abcdef", true},
 		{"locked account", "admin:!:19700:0:99999:7:::", "!", true},
-		// `passwd -d admin` leaves this - a real entry meaning "no password",
-		// which CheckAdminPassword has to see rather than choke on.
+		// `passwd -d admin` leaves this. It is a real entry that means "no
+		// password". CheckAdminPassword must classify it and not fail on it.
 		{"empty hash field", "admin::19700:0:99999:7:::", "", true},
 		{"no colon", "admin", "", false},
 		{"empty line", "", "", false},
@@ -49,9 +49,9 @@ func TestSetAdminPassword(t *testing.T) {
 	t.Run("pipes user:password on stdin to chpasswd", func(t *testing.T) {
 		var gotStdin string
 		r := &exectest.FakeRunner{}
-		// SetAdminPassword's CombinedOutput() with Stdin set routes through
-		// CombinedOutputWithStdin, so capture stdin directly rather than via
-		// FakeRunner's generic Respond.
+		// When Stdin is set, CombinedOutput() in SetAdminPassword goes
+		// through CombinedOutputWithStdin. Thus the test records stdin
+		// directly and not through the general Respond of FakeRunner.
 		orig := exec.DefaultRunner
 		exec.DefaultRunner = stdinCapturingRunner{FakeRunner: r, capture: &gotStdin}
 		defer func() { exec.DefaultRunner = orig }()
@@ -114,12 +114,12 @@ func TestCheckAdminPassword(t *testing.T) {
 	}{
 		{"well-known default hash", "admin:" + defaultAdminPasswordHash + ":19000:0:99999:7:::\n", AdminPasswordDefault},
 		{"operator's own password", "admin:$6$somethingelse$abc:19000:0:99999:7:::\n", AdminPasswordOK},
-		// Locked admin (SSH-key-only node) is not something to force a change
-		// on - there's no password for an attacker to guess.
+		// A locked admin (a node with SSH keys only) does not need a forced
+		// change, because there is no password for an attacker to guess.
 		{"locked account", "admin:!:19000:0:99999:7:::\n", AdminPasswordOK},
 		{"starred account", "admin:*:19000:0:99999:7:::\n", AdminPasswordOK},
-		// Regression: this used to come back as "unexpected shadow entry" and
-		// hard-block the setup flow instead of prompting for a new password.
+		// Regression: this case returned "unexpected shadow entry" and
+		// blocked the setup flow. It must ask for a new password.
 		{"no password at all", "admin::20775:0:99999:7:::\n", AdminPasswordUnset},
 	}
 	for _, c := range cases {
@@ -162,13 +162,15 @@ func TestRootIsLocked(t *testing.T) {
 	}{
 		{"passwd -l lock", "root:!:19000:0:99999:7:::\n", true},
 		{"passwd -l over a hash", "root:!$6$abc$def:19000:0:99999:7:::\n", true},
-		// Fedora CoreOS's own default for an account never given a password.
+		// The Fedora CoreOS default for an account that never had a
+		// password.
 		{"never set", "root:*:19000:0:99999:7:::\n", true},
-		// What images before this change baked in: root shared admin's
-		// well-known default, so root was directly loginable.
+		// Older images had this: root had the public default hash of admin,
+		// so a person could log in to root directly.
 		{"well-known default hash", "root:" + defaultAdminPasswordHash + ":19000:0:99999:7:::\n", false},
 		{"some other hash", "root:$6$somethingelse$abc:19000:0:99999:7:::\n", false},
-		// Empty field means "no password needed", the opposite of locked.
+		// An empty field means "no password necessary", which is the
+		// opposite of locked.
 		{"no password at all", "root::19000:0:99999:7:::\n", false},
 	}
 	for _, c := range cases {
@@ -234,8 +236,9 @@ func TestLockRootAccount(t *testing.T) {
 	})
 }
 
-// stdinCapturingRunner wraps a FakeRunner to also capture the content piped
-// to CombinedOutputWithStdin, which Respond (name/args only) can't see.
+// stdinCapturingRunner wraps a FakeRunner and also records the content sent
+// to CombinedOutputWithStdin. Respond sees only the name and the arguments,
+// not stdin.
 type stdinCapturingRunner struct {
 	*exectest.FakeRunner
 	capture *string
@@ -259,13 +262,14 @@ func TestAdminCanLogIn(t *testing.T) {
 	}{
 		{"own password, no keys", "admin:$6$somethingelse$abc:19000:0:99999:7:::\n", exectest.ErrFake, true},
 		{"default password, no keys", "admin:" + defaultAdminPasswordHash + ":19000:0:99999:7:::\n", exectest.ErrFake, true},
-		// passwd -l admin: no password works, so a key is the only way in.
+		// passwd -l admin: no password works, so a key is the only way to
+		// log in.
 		{"locked, no keys", "admin:!:19000:0:99999:7:::\n", exectest.ErrFake, false},
 		{"locked, with a key", "admin:!:19000:0:99999:7:::\n", nil, true},
 		{"starred, no keys", "admin:*:19000:0:99999:7:::\n", exectest.ErrFake, false},
-		// passwd -d admin: passwordless login still gets you in, but it is
-		// not a credential - without a key there is nothing to fall back on
-		// once root is locked, which is what the caller cares about.
+		// passwd -d admin: login with no password works, but it is not a
+		// credential. With no key, there is no fallback after root is
+		// locked. That is what the caller needs to know.
 		{"no password at all, no keys", "admin::19000:0:99999:7:::\n", exectest.ErrFake, false},
 		{"no password at all, with a key", "admin::19000:0:99999:7:::\n", nil, true},
 	}
@@ -294,9 +298,9 @@ func TestAdminCanLogIn(t *testing.T) {
 	}
 }
 
-// TestAdminHomeDirFallsBackWhenGetentFails pins the fallback, since getting
-// the home directory wrong would silently mean "no keys found" and block a
-// root lock that should have gone ahead.
+// TestAdminHomeDirFallsBackWhenGetentFails tests the fallback. A wrong home
+// directory means "no keys found", and that blocks a root lock that must
+// happen.
 func TestAdminHomeDirFallsBackWhenGetentFails(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		return exectest.Outcome{Err: exectest.ErrFake}

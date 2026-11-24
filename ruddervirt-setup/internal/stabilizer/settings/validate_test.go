@@ -62,9 +62,9 @@ func TestParseStabilizerSettingValue_Int(t *testing.T) {
 }
 
 func TestParseStabilizerSettingValue_IntNoUnlimited(t *testing.T) {
-	// watchdog_vm_timeout_minutes: min 1, no "unlimited" - 0 must be
-	// rejected (min bound), and the "unlimited" keyword must error since
-	// the setting declares none.
+	// watchdog_vm_timeout_minutes has min 1 and no "unlimited". The test
+	// must reject 0 (the min limit), and the "unlimited" keyword must give
+	// an error, because the setting declares no unlimited value.
 	d, _ := StabilizerSettingByKey("watchdog_vm_timeout_minutes")
 	if _, err := ParseStabilizerSettingValue(d, "0"); err == nil {
 		t.Error("want an error for watchdog_vm_timeout_minutes=0 (below min:1)")

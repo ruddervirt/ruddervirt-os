@@ -5,11 +5,11 @@ metadata:
   namespace: kube-system
 spec:
   set:
-    # Single node - only 1 MON needed
+    # Single node: only 1 MON is necessary.
     cephClusterSpec.mon.count: 1
     cephClusterSpec.mon.allowMultiplePerNode: "true"
 
-    # Storage - explicit NVMe devices only
+    # Storage: only the NVMe devices that are listed.
     cephClusterSpec.storage.useAllNodes: "true"
     cephClusterSpec.storage.useAllDevices: "true"
 
@@ -19,15 +19,15 @@ spec:
     # cephClusterSpec.storage.nodes[0].devices[2].name: "nvme2n1"
     # cephClusterSpec.storage.nodes[0].devices[3].name: "nvme3n1"
 
-    # Lower OSD resources for single node with many OSDs
+    # Lower OSD resources for a single node with many OSDs.
     cephClusterSpec.resources.osd.requests.memory: "1Gi"
     cephClusterSpec.resources.osd.limits.memory: "2Gi"
 
-    # Block pool - use OSD failure domain for single node (base uses host),
-    # and drop to 1 replica (base uses 2) - with a single OSD, size 2 can
-    # never be satisfied and leaves the pool permanently degraded. Mirrors
-    # manifests/longhorn/overlays/ruddervirt/longhorn-patch.yaml's same
-    # single-node replica-count override.
+    # Block pool: use the OSD failure domain for a single node (the base uses
+    # host), and use 1 replica (the base uses 2). With a single OSD, size 2
+    # can never be satisfied, and the pool stays degraded.
+    # manifests/longhorn/overlays/ruddervirt/longhorn-patch.yaml has the same
+    # single-node replica override.
     cephBlockPools[0].spec.failureDomain: "osd"
     cephBlockPools[0].spec.replicated.size: "1"
 

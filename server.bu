@@ -3,22 +3,24 @@ variant: fcos
 version: 1.6.0
 passwd:
   users:
-    # root is deliberately absent here, which leaves Fedora CoreOS's own
-    # locked root account (shadow field "*") in place: direct root login is
-    # impossible on console, serial and SSH alike. admin is in wheel/sudo, so
-    # "sudo -i" remains the way to get a root shell - authenticating as admin
-    # rather than against a second, separately-managed root password.
+    # root is not in this list, on purpose. Thus the locked root account of
+    # Fedora CoreOS (shadow field "*") stays. Nobody can log in as root
+    # directly, on the console, the serial line, or SSH. admin is in wheel
+    # and sudo, so "sudo -i" is the way to get a root shell. It authenticates
+    # as admin, and there is no second root password to manage.
     # ruddervirt-setup also locks root explicitly (see
-    # internal/password.LockRootAccount) to fix up nodes installed by an
-    # earlier image that did provision a root password.
+    # internal/password.LockRootAccount), to fix nodes from an earlier image
+    # that gave root a password.
     #
-    # admin's default password is "ruddervirt" - a well-known default the
-    # post-install setup flow forces the operator to change on first run.
+    # The default password of admin is "ruddervirt". It is public, and the
+    # setup flow after the install forces the operator to change it on the
+    # first run.
     - name: admin
       groups: ["wheel", "sudo"]
       password_hash: "$6$ruddervirt0$hVyBGZxUjDrV7kW.cEWoJxBLIWzCDxPDRjE3NgDEmeAMoNEpXoJa2fR6PGEKu5dnI78I22zK5z1cC.IEDOnAZ/"
-      # Login shell launches the ruddervirt-setup menu (console and SSH) and
-      # falls back to bash for non-interactive use and the menu's shell escape.
+      # The login shell starts the ruddervirt-setup menu (on the console and
+      # over SSH). It uses bash for non-interactive use and for the shell
+      # option of the menu.
       shell: /usr/local/bin/ruddervirt-shell
 systemd:
   units:
@@ -38,18 +40,19 @@ systemd:
 
         [Install]
         WantedBy=multi-user.target
-    # Suppress the colored "Fedora CoreOS <version>" OS-release line that
+    # Remove the colored "Fedora CoreOS <version>" OS-release line that
     # console-login-helper-messages prints in the motd after login.
     - name: "console-login-helper-messages-gensnippet-os-release.service"
       mask: true
     # coreos-ignition-write-issues writes its "Ignition: ran on ..." status
-    # message to /run/issue.d/30_coreos_ignition_provisioning.issue and also
-    # leaves a same-named symlink to it under /etc/issue.d. getty's default
-    # --issue-file scans /etc/issue.d and /run/issue.d separately, so without
-    # this, agetty prints that one message twice at every console login -
-    # once via the symlink, once via the real file - sandwiching whatever
-    # else sorts between them (e.g. our own issue.d/30_ruddervirt-credentials
-    # entry below) in what looks like a broken double render.
+    # message to /run/issue.d/30_coreos_ignition_provisioning.issue. It also
+    # puts a symlink with the same name under /etc/issue.d. The default
+    # --issue-file of getty reads /etc/issue.d and /run/issue.d separately.
+    # Thus, without this unit, agetty prints that message two times at each
+    # console login, one time through the symlink and one time through the
+    # real file. The entries that sort between them (for example our
+    # issue.d/30_ruddervirt-credentials entry below) are then between two
+    # copies, which looks like a broken render.
     - name: "ruddervirt-dedupe-ignition-issue.service"
       enabled: true
       contents: |
@@ -116,8 +119,9 @@ storage:
       mode: 0755
       contents:
         inline: |
-          # placeholder - overwritten by ruddervirt-setup's "Installing k3s"
-          # step, which always downloads the version selected in Settings.
+          # Placeholder. The "Installing k3s" step of ruddervirt-setup
+          # replaces it, and always downloads the version selected in
+          # Settings.
     - path: /usr/local/bin/kubectl
       mode: 0755
       contents:
@@ -158,13 +162,13 @@ storage:
       overwrite: true
       contents:
         inline: |
-          # connecting to another server
+          # To join another server, set these keys:
           # server: https://192.168.1.5:6443
           # token: MYTOKEN
 
-          # initialize the cluster; only on first server
+          # Start a cluster that other servers can join. Set this only on the first server.
           # cluster-init: true
-          # back up the cluster
+          # Back up the cluster:
           # etcd-s3: true
           # etcd-s3-config-secret: k3s-etcd-snapshot-s3-config
 
@@ -174,12 +178,12 @@ storage:
           tls-san:
             - "__LOCAL_IP__"
 
-          # cluster networking settings; only matters when tailscale operator exists
+          # Cluster network settings. They matter only when the tailscale operator exists.
           # cluster-cidr: __POD_CIDR__
           # service-cidr: __SVC_CIDR__
           # cluster-dns: __CLUSTER_DNS__
 
-          # generic settings; shouldn't ever change
+          # General settings. Do not change them.
           flannel-backend: none
           kubelet-arg:
             - "config=/etc/kubelet.config"
@@ -190,9 +194,10 @@ storage:
           disable:
             - "local-storage"
             - "network-policy"
-      # Managed by ruddervirt-setup's "Automatic updates" setting after
-      # first boot (ruddervirt-setup/config.go writeZincatiConfig) - this is just the
-      # default before an operator changes it.
+      # After the first boot, the "Automatic OS package updates" setting of
+      # ruddervirt-setup controls this file
+      # (internal/config.WriteZincatiConfig). This is only the default before
+      # an operator changes it.
     - path: /etc/zincati/config.d/99-ruddervirt-updates.toml
       mode: 0644
       overwrite: true
@@ -230,19 +235,20 @@ storage:
         inline: |
           [Journal]
           SystemMaxUse=1024M
-    # Sorts before Fedora CoreOS's own 40-disable-passwords.conf, and sshd
-    # keeps the first value it sees for a keyword, so this is what wins.
+    # This file sorts before 40-disable-passwords.conf of Fedora CoreOS. sshd
+    # keeps the first value that it sees for a keyword, so this value wins.
     - path: /etc/ssh/sshd_config.d/01-allow-password.conf
       mode: 0644
       overwrite: true
       contents:
         inline: |
           PasswordAuthentication yes
-          # Upstream's default is "prohibit-password", which still permits
-          # root login by SSH key. Nothing provisions a key for root, so that
-          # is unreachable today - but deny it outright rather than rely on
-          # root having no keys, since afterburn/Ignition can inject them from
-          # platform metadata. admin + sudo is the only intended way in.
+          # The upstream default is "prohibit-password", which still allows
+          # root login with an SSH key. Nothing adds a key for root, so that
+          # path is not reachable now. But deny it explicitly, and do not
+          # rely on root having no keys, because afterburn or Ignition can
+          # add keys from platform metadata. admin with sudo is the only
+          # intended way to log in.
           PermitRootLogin no
     - path: /etc/sysctl.d/99-nebula.conf
       mode: 0644

@@ -12,10 +12,9 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// passwordChangeModel builds a minimal PasswordModel for
-// screenPasswordChange - this screen-local Enter-validation lives entirely
-// in PasswordModel.Update, unlike the Esc/Ctrl+S handling (cross-group
-// routing) that stays in app.go.
+// passwordChangeModel makes a small PasswordModel for screenPasswordChange.
+// The Enter validation of this screen is fully in PasswordModel.Update. The
+// Esc and Ctrl+S handling is routing between groups, so it stays in app.go.
 func passwordChangeModel() PasswordModel {
 	return PasswordModel{NewInput: textinput.New(), ConfirmInput: textinput.New()}
 }
@@ -86,9 +85,10 @@ func TestPasswordModelMismatchedConfirmClearsConfirmField(t *testing.T) {
 }
 
 func TestPasswordModelMatchingConfirmSubmits(t *testing.T) {
-	// setAdminPasswordCmd's SetAdminPassword shells out via
-	// exec.RunPrivileged - fake the runner and drain the returned cmd, same
-	// reasoning as TestHostnameModelEnterWithValidInputSavesAndClearsError.
+	// SetAdminPassword in setAdminPasswordCmd runs a command through
+	// exec.RunPrivileged. Fake the runner and run the returned cmd to the
+	// end, for the same reason as in
+	// TestHostnameModelEnterWithValidInputSavesAndClearsError.
 	exectest.WithFakeRunner(&exectest.FakeRunner{}, func() {
 		m := passwordChangeModel()
 		m.NewInput.SetValue("longenoughpassword")
@@ -148,8 +148,8 @@ func TestPasswordModelClearInputsBlanksAndBlursBothFieldsOnly(t *testing.T) {
 	if got.ConfirmInput.Value() != "" || got.ConfirmInput.Focused() {
 		t.Errorf("ConfirmInput = %q/focused=%v, want cleared and blurred", got.ConfirmInput.Value(), got.ConfirmInput.Focused())
 	}
-	// ClearInputs leaves Saving/Error/ConfirmFocus alone - it's only the
-	// input-clearing piece Reset builds on.
+	// ClearInputs does not change Saving, Error, or ConfirmFocus. It is only
+	// the part of Reset that clears the inputs.
 	if !got.Saving {
 		t.Error("Saving = false, want left untouched (true)")
 	}

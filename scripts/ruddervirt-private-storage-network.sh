@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Brings up a secondary NIC for the private storage/VM network with a manual
-# IPv4 address and a jumbo-frame MTU, via NetworkManager (nmcli). Interactive:
-# prompts for the interface name and address, then creates/activates the
-# connection. Run on the installed host as the admin user.
+# This script starts a second NIC for the private storage and VM network,
+# with a manual IPv4 address and a jumbo-frame MTU, through NetworkManager
+# (nmcli). It is interactive. It asks for the interface name and the address,
+# then creates and activates the connection. Run it on the installed host as
+# the admin user.
 set -euo pipefail
 
 read -r -p "Interface name (e.g. eno1): " IFNAME
 read -r -p "IPv4 address (e.g. 192.168.10.2): " IPADDR
 
 if [[ -z "${IFNAME}" || -z "${IPADDR}" ]]; then
-  echo "Interface name and IP address are required." >&2
+  echo "The interface name and the IP address are required." >&2
   exit 1
 fi
 
@@ -26,7 +27,7 @@ if nmcli -t -f NAME connection show | grep -Fxq "${IFNAME}"; then
 fi
 
 echo ""
-echo "About to configure interface:"
+echo "This configures the interface:"
 echo "  IFNAME: ${IFNAME}"
 echo "  IPADDR: ${IPADDR}/24"
 echo "  MTU: 8950"

@@ -5,11 +5,11 @@ package status
 import "testing"
 
 // TestNormalizeVersionTag: the HelmChart components store their tag in two
-// different shapes - kube-ovn/multus get the configured value verbatim
-// ("v1.15.32"), while Aileron's is stripped to bare semver because Helm
-// chart versions must be ("0.0.55"). Both have to come back comparable with
-// a configured version, or a cluster running exactly the configured version
-// would read as a difference and trigger a pointless re-apply.
+// shapes. kube-ovn and multus get the configured value with no change
+// ("v1.15.32"). Aileron has plain semver, because a Helm chart version must
+// be plain semver ("0.0.55"). Both must compare correctly with a configured
+// version. If not, a cluster that runs exactly the configured version shows
+// a difference, and an apply that is not necessary runs.
 func TestNormalizeVersionTag(t *testing.T) {
 	cases := []struct {
 		name string
@@ -30,11 +30,11 @@ func TestNormalizeVersionTag(t *testing.T) {
 	}
 }
 
-// TestFetchClusterComponentVersionsIsUnreachableWithoutK3s: the ENOEXEC trap
-// K3sServiceActive exists for means every kubectl call can falsely exit 0
-// before k3s is installed, so the probe must refuse to report Reachable on a
-// host with no k3s service rather than publishing five empty versions as
-// fact.
+// TestFetchClusterComponentVersionsIsUnreachableWithoutK3s: K3sServiceActive
+// exists because of the ENOEXEC problem. Before k3s is installed, each
+// kubectl call can falsely exit with 0. Thus, on a host with no k3s service,
+// the probe must not report Reachable. It must not show five empty versions
+// as fact.
 func TestFetchClusterComponentVersionsIsUnreachableWithoutK3s(t *testing.T) {
 	if K3sServiceActive() {
 		t.Skip("k3s is running on this host - the no-k3s branch isn't reachable")

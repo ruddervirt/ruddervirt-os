@@ -13,32 +13,32 @@ import (
 	"ruddervirt-setup/internal/tui"
 )
 
-// PasswordModel is the forced admin-password-change screen's sub-model
-// (screenPasswordChange - screenPasswordCheck, the brief background check
-// deciding whether to show this screen, has no UI state of its own beyond
-// Error, which this struct also backs there; the screenPasswordCheck <->
-// screenPasswordChange transition itself stays root-owned, see app.go).
+// PasswordModel is the sub-model of the forced admin password screen
+// (screenPasswordChange). screenPasswordCheck is the short background check
+// that decides whether to show this screen. It has no UI state except Error,
+// and this struct also holds that Error. The root Model owns the change
+// between screenPasswordCheck and screenPasswordChange (see app.go).
 type PasswordModel struct {
 	NewInput     textinput.Model
 	ConfirmInput textinput.Model
-	// ConfirmFocus is true once the new-password field has validated and
-	// focus has moved to the confirm field - false means NewInput has
-	// focus (or, on screenPasswordCheck, that this struct's fields besides
-	// Error aren't in play at all).
+	// ConfirmFocus is true after the new-password field is valid and the
+	// focus moved to the confirm field. False means that NewInput has the
+	// focus. On screenPasswordCheck, false means that only the Error field
+	// of this struct is in use.
 	ConfirmFocus bool
 	Saving       bool
 	Error        string
-	// State is why this screen is being shown - the default password still in
-	// place, or no password at all (see password.AdminPasswordState). Only
-	// ViewChange reads it, to say which of the two it is.
+	// State is the reason that this screen shows: the default password is
+	// still set, or there is no password (see password.AdminPasswordState).
+	// Only ViewChange reads it, to say which of the two it is.
 	State password.AdminPasswordState
 }
 
-// PasswordSetMsg carries setAdminPasswordCmd's result back into Update -
-// purely screen-local (Saving/Error only). On success, persisting
-// cfg.System.PasswordChanged and moving on to Settings is cross-group
-// routing that stays in package main (see password.go's
-// finalizePasswordChangeCmd and app.go's passwordFinalizedMsg handling).
+// PasswordSetMsg carries the result of setAdminPasswordCmd back into Update.
+// It changes only local state (Saving and Error). On success, package main
+// saves cfg.System.PasswordChanged and moves on to Settings, because that is
+// routing between groups (see finalizePasswordChangeCmd in password.go and
+// the passwordFinalizedMsg handling in app.go).
 type PasswordSetMsg struct {
 	Err error
 }
@@ -49,21 +49,22 @@ func setAdminPasswordCmd(newPassword string) tea.Cmd {
 	}
 }
 
-// Update handles screenPasswordChange's own Enter-key validate/advance/
-// submit sequence (length-check the new password, advance focus to
-// confirm, match-check confirm, submit), plus forwarding other key presses
-// to whichever of NewInput/ConfirmInput currently has focus.
+// Update handles the Enter key sequence of screenPasswordChange. It checks
+// the length of the new password, moves the focus to the confirm field,
+// makes sure that the two values match, and submits. It sends other key
+// presses to NewInput or ConfirmInput, whichever has the focus.
 //
-// Deliberately does NOT handle Esc: the confirm-field "step back to
-// new-password field" behavior is conditional on ConfirmFocus, while Esc
-// from the new-password field falls all the way out to the main menu (a
-// cross-group reset) - app.go keeps that guard itself rather than risk
-// Update swallowing an Esc it shouldn't.
+// It does not handle Esc, on purpose. In the confirm field, Esc steps back
+// to the new-password field, which depends on ConfirmFocus. In the
+// new-password field, Esc goes back to the main menu, which is a reset
+// between groups. app.go keeps that check itself, so Update cannot take an
+// Esc that it must not take.
 func (m PasswordModel) Update(msg tea.Msg) (PasswordModel, tea.Cmd) {
 	if key, ok := msg.(tea.KeyMsg); ok && key.Type == tea.KeyEnter {
 		if !m.ConfirmFocus {
-			// Validated before confirm gets focus, so a bad password is
-			// caught immediately rather than only surfacing after confirm.
+			// Validate before the confirm field gets the focus. Thus the
+			// operator sees a bad password immediately, and not only after
+			// the confirm.
 			if m.NewInput.Value() == "" {
 				m.Error = "password must not be empty"
 				return m, nil
@@ -97,9 +98,9 @@ func (m PasswordModel) Update(msg tea.Msg) (PasswordModel, tea.Cmd) {
 	return m, cmd
 }
 
-// ClearInputs blanks and blurs both NewInput/ConfirmInput, leaving
-// ConfirmFocus/Saving/Error untouched - used by app.go once the flow
-// finishes successfully, and as a building block for Reset below.
+// ClearInputs empties NewInput and ConfirmInput and removes their focus. It
+// does not change ConfirmFocus, Saving, or Error. app.go uses it after the
+// flow finishes with success, and Reset below uses it.
 func (m PasswordModel) ClearInputs() PasswordModel {
 	m.NewInput.SetValue("")
 	m.NewInput.Blur()
@@ -108,9 +109,8 @@ func (m PasswordModel) ClearInputs() PasswordModel {
 	return m
 }
 
-// Reset clears every field back to its zero value - called by app.go's
-// generic cross-group Esc handler when abandoning a flow back to
-// screenMenu.
+// Reset sets each field back to its zero value. The general Esc handler in
+// app.go calls it when it leaves a flow and goes back to screenMenu.
 func (m PasswordModel) Reset() PasswordModel {
 	m = m.ClearInputs()
 	m.Saving = false
@@ -120,9 +120,9 @@ func (m PasswordModel) Reset() PasswordModel {
 	return m
 }
 
-// ViewCheck renders screenPasswordCheck - moved verbatim from view.go's own
-// case. Only Error is read here; NewInput/ConfirmInput/Saving/ConfirmFocus
-// belong to screenPasswordChange (ViewChange below).
+// ViewCheck renders screenPasswordCheck. It reads only Error. NewInput,
+// ConfirmInput, Saving, and ConfirmFocus are for screenPasswordChange
+// (ViewChange below).
 func (m PasswordModel) ViewCheck() string {
 	s := "\n" + tui.HelpStyle.Render("Checking admin account credentials...") + "\n"
 	if m.Error != "" {
@@ -131,8 +131,7 @@ func (m PasswordModel) ViewCheck() string {
 	return s
 }
 
-// ViewChange renders screenPasswordChange - moved verbatim from view.go's
-// own case.
+// ViewChange renders screenPasswordChange.
 func (m PasswordModel) ViewChange() string {
 	s := "\n" + tui.TitleStyle.Render("Change Admin Password") + "\n\n"
 	if m.State == password.AdminPasswordUnset {

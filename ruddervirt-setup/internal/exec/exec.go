@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package exec is the sole seam between business logic and the real OS
-// process table, so tests can swap it for a fake instead of shelling out.
+// Package exec is the only connection between the business logic and the
+// real OS processes. Tests replace it with a fake, so they do not run real
+// commands.
 package exec
 
 import (
@@ -14,27 +15,28 @@ import (
 	"strings"
 )
 
-// StepMsg stands in for bubbletea's tea.Msg so this package never needs to
-// import bubbletea. It's a defined type over the empty interface, so any
-// tea.Msg value satisfies it and round-trips back into a tea.Msg-typed slot.
+// StepMsg replaces tea.Msg of bubbletea, so this package does not import
+// bubbletea. It is a defined type of the empty interface. Thus any tea.Msg
+// value is a StepMsg, and it converts back to a tea.Msg with no change.
 type StepMsg any
 
-// CommandRunner is the seam between business logic and the real OS process
-// table, so tests can swap in a fake instead of shelling out for real.
+// CommandRunner is the connection between the business logic and the real OS
+// processes. Tests replace it with a fake, so they do not run real commands.
 type CommandRunner interface {
 	Run(ctx context.Context, name string, args ...string) error
 	Output(ctx context.Context, name string, args ...string) ([]byte, error)
 	CombinedOutput(ctx context.Context, name string, args ...string) ([]byte, error)
-	// CombinedOutputWithStdin is like CombinedOutput but pipes stdin first -
-	// only setAdminPassword's chpasswd call needs this.
+	// CombinedOutputWithStdin is like CombinedOutput, but it sends stdin
+	// first. Only the chpasswd call in setAdminPassword needs it.
 	CombinedOutputWithStdin(ctx context.Context, stdin io.Reader, name string, args ...string) ([]byte, error)
-	// Stream sends each combined stdout/stderr line to lines as it arrives
-	// and returns the command's final error. Caller owns closing lines.
+	// Stream sends each line of the combined stdout and stderr to lines when
+	// it arrives. It returns the final error of the command. The caller must
+	// close lines.
 	Stream(ctx context.Context, lines chan<- string, name string, args ...string) error
 }
 
-// DefaultRunner is swapped for a fake in tests; production code never
-// constructs a CommandRunner directly.
+// Tests replace DefaultRunner with a fake. Production code never makes a
+// CommandRunner directly.
 var DefaultRunner CommandRunner = realRunner{}
 
 type realRunner struct{}
@@ -79,9 +81,9 @@ func (realRunner) Stream(ctx context.Context, lines chan<- string, name string, 
 	return cmd.Wait()
 }
 
-// SudoArgs prepends sudo (interactive, or "sudo -n" when the caller must
-// never risk a password prompt) unless already root, in which case name/args
-// pass through unchanged.
+// SudoArgs puts sudo before name and args. The sudo is interactive, or "sudo
+// -n" if the caller must never cause a password prompt. If the process
+// already runs as root, name and args do not change.
 func SudoArgs(interactive bool, name string, args ...string) (string, []string) {
 	if os.Getuid() == 0 {
 		return name, args
@@ -92,16 +94,18 @@ func SudoArgs(interactive bool, name string, args ...string) (string, []string) 
 	return "sudo", append([]string{"-n", name}, args...)
 }
 
-// wrappedCmd mimics the *exec.Cmd methods/fields callers use, routing them
-// through DefaultRunner so call sites stay fakeable without changing shape.
+// wrappedCmd copies the *exec.Cmd methods and fields that callers use, and
+// sends them through DefaultRunner. Thus tests can fake the call sites, and
+// the call sites keep their shape.
 type wrappedCmd struct {
 	ctx   context.Context
 	name  string
 	args  []string
 	Stdin io.Reader
-	// step marks a command started under StepContext (RunPrivileged), as
-	// opposed to a caller-supplied ctx (RunNonInteractive's bounded status
-	// probes), for WaitForAbortedCommands' bookkeeping.
+	// step marks a command that runs under StepContext (RunPrivileged), for
+	// the counter of WaitForAbortedCommands. The other case is a ctx from
+	// the caller, as in the status probes of RunNonInteractive, which have a
+	// time limit.
 	step bool
 }
 
@@ -128,8 +132,8 @@ func (c wrappedCmd) CombinedOutput() ([]byte, error) {
 	return out, stepErr(c.ctx, err)
 }
 
-// track counts a step command (one started under StepContext) as running
-// for WaitForAbortedCommands, returning the func that uncounts it.
+// track counts a step command (a command under StepContext) as running for
+// WaitForAbortedCommands. It returns the function that removes the count.
 func (c wrappedCmd) track() func() {
 	if !c.step {
 		return func() {}
@@ -137,30 +141,32 @@ func (c wrappedCmd) track() func() {
 	return trackRunning()
 }
 
-// RunPrivileged wraps name/args in interactive sudo (may prompt) unless
-// already root. Runs under StepContext, so an aborted pipeline SIGTERMs it
-// (and refuses to start it at all once aborted).
+// RunPrivileged puts interactive sudo before name and args, unless the
+// process is already root. sudo can ask for a password. The command runs
+// under StepContext, so an aborted pipeline sends it SIGTERM. After an
+// abort, it does not start.
 func RunPrivileged(name string, args ...string) wrappedCmd {
 	n, a := SudoArgs(true, name, args...)
 	return wrappedCmd{ctx: StepContext(), name: n, args: a, step: true}
 }
 
-// RunNonInteractive wraps name/args in `sudo -n` (fails instead of prompting
-// when there's no cached sudo ticket) unless already root - background
-// status polls must never risk a password prompt fighting bubbletea's
-// raw-terminal mode (same concern as k3s.InstalledK3sVersion).
+// RunNonInteractive puts `sudo -n` before name and args, unless the process
+// is already root. `sudo -n` fails and does not ask for a password when
+// there is no cached sudo ticket. Background status polls must never cause a
+// password prompt, because a prompt conflicts with the raw terminal mode of
+// bubbletea. k3s.InstalledK3sVersion has the same rule.
 func RunNonInteractive(ctx context.Context, name string, args ...string) wrappedCmd {
 	n, a := SudoArgs(false, name, args...)
 	return wrappedCmd{ctx: ctx, name: n, args: a}
 }
 
-// RunStreamed runs a privileged command and sends each output line, wrapped
-// via wrap, to ch, returning the command's final error instead of a
-// stepDoneMsg so composite steps can chain several before reporting
-// done/failed. wrap lets callers turn each line into their own StepMsg
-// without this package needing to know about their concrete type.
+// RunStreamed runs a privileged command and sends each output line to ch,
+// wrapped with wrap. It returns the final error of the command and not a
+// stepDoneMsg. Thus a step can run several commands before it reports done
+// or failed. With wrap, callers change each line into their own StepMsg, and
+// this package does not need to know their type.
 //
-// Runs under StepContext - see RunPrivileged.
+// It runs under StepContext. See RunPrivileged.
 func RunStreamed(ch chan<- StepMsg, wrap func(line string) StepMsg, name string, args ...string) error {
 	n, a := SudoArgs(true, name, args...)
 	ctx := StepContext()
@@ -177,8 +183,8 @@ func RunStreamed(ch chan<- StepMsg, wrap func(line string) StepMsg, name string,
 	return stepErr(ctx, <-errCh)
 }
 
-// WrapCmdErr returns nil if err is nil; otherwise leads with what the
-// command actually printed - out is a CombinedOutput()/Output() result.
+// WrapCmdErr returns nil if err is nil. If not, the error starts with what
+// the command printed. out is the result of CombinedOutput() or Output().
 func WrapCmdErr(out []byte, err error) error {
 	if err == nil {
 		return nil
@@ -186,14 +192,15 @@ func WrapCmdErr(out []byte, err error) error {
 	return fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
 }
 
-// ReadFilePrivileged reads path as the invoking user, falling back to a
-// privileged `cat` when the file's mode denies that. Config files this tool
-// writes itself are mode 0644 (see internal/config.WritePrivileged), but one
-// an operator placed by hand with sudo may well be 0600 - and silently
-// reading nothing there would be worse than prompting, since callers use the
-// contents to decide what to do (see internal/k3s.NodeMembership). Only for
-// Step.Run paths: Step.Plan must never risk a sudo prompt, so it passes plain
-// os.ReadFile instead.
+// ReadFilePrivileged reads path as the user who runs the tool. If the file
+// mode does not allow that, it uses a privileged `cat`.
+//
+// The configuration files that this tool writes have mode 0644 (see
+// internal/config.WritePrivileged). An operator can put a file manually with
+// sudo, possibly with mode 0600. To read nothing from that file and continue
+// is worse than a prompt, because callers use the content to decide what to
+// do (see internal/k3s.NodeMembership). Use this only in Step.Run paths.
+// Step.Plan must never cause a sudo prompt, so it uses plain os.ReadFile.
 func ReadFilePrivileged(path string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err == nil || !errors.Is(err, os.ErrPermission) {
@@ -201,8 +208,9 @@ func ReadFilePrivileged(path string) ([]byte, error) {
 	}
 	out, cmdErr := RunPrivileged("/usr/bin/cat", path).Output()
 	if cmdErr != nil {
-		// Report the original permission error, not sudo/cat's - it's the
-		// one that tells the operator what's actually wrong with the file.
+		// Return the original permission error and not the error of sudo or
+		// cat. The original error tells the operator what is wrong with the
+		// file.
 		return nil, err
 	}
 	return out, nil

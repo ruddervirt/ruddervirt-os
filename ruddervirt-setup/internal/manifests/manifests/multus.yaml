@@ -1,9 +1,10 @@
-# Multus CNI, deployed via the k3s HelmChart CRD (helm.cattle.io/v1), same
-# pattern as kube-ovn.yaml. Chart: rke2-multus (Rancher's own packaging of
+# The Multus CNI, deployed through the k3s HelmChart CRD (helm.cattle.io/v1),
+# like kube-ovn.yaml. Chart: rke2-multus (the Rancher package of
 # k8snetworkplumbingwg/multus-cni) from rke2-charts.rancher.io.
 #
-# This file is a template, not applied as-is: applyMultus (multus.go)
-# substitutes the chart version below before applying the rendered result.
+# This file is a template, and the code does not apply it as it is. Before
+# the apply, ApplyMultus (internal/multus/multus.go) puts in the chart
+# version below.
 ---
 apiVersion: helm.cattle.io/v1
 kind: HelmChart

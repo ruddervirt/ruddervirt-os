@@ -98,8 +98,9 @@ func TestStabilizerChartPresent(t *testing.T) {
 	})
 }
 
-// fakeHTTPDoer is a minimal versions.HTTPDoer test double, local to this
-// package's tests since versions_test.go's own is unexported to package versions.
+// fakeHTTPDoer is a small fake versions.HTTPDoer for the tests of this
+// package. The fake in versions_test.go is not exported, so these tests
+// cannot use it.
 type fakeHTTPDoer struct {
 	respond func(req *http.Request) (*http.Response, error)
 }

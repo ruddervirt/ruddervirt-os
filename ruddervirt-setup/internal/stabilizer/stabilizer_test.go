@@ -85,11 +85,11 @@ func TestValidateNebulaConfig(t *testing.T) {
 	}
 }
 
-// realSampleNebulaSecretManifest is a real, representative example of what
-// ruddervirt hands out for the Nebula mesh identity - a whole `kind: Secret`
-// manifest with the Nebula config base64-encoded under data["config.yml"],
-// not a bare config file. PKI bodies are placeholder text
-// (<REDACTED-BASE64-PEM-BODY>), not real key material.
+// realSampleNebulaSecretManifest is a real, typical example of what Rudder
+// Virt gives for the Nebula mesh identity. It is a full `kind: Secret`
+// manifest with the Nebula configuration base64-encoded under
+// data["config.yml"], not a plain configuration file. The PKI bodies are
+// placeholder text (<REDACTED-BASE64-PEM-BODY>), not real keys.
 const realSampleNebulaSecretManifest = `apiVersion: v1
 kind: Secret
 metadata:
@@ -232,10 +232,10 @@ func TestNonEmptyField(t *testing.T) {
 	}
 }
 
-// Compile-time sanity: AdoptSteps must exist and never be nil - the "must
-// never be appended into package main's global installSteps" check lives in
+// Basic check: AdoptSteps must exist and must never be nil. The check that
+// it is never added to the global installSteps of package main is in
 // stabilizer_bridge_test.go (TestAdoptStepsIsSeparateFromInstallSteps),
-// since this package can't import package main.
+// because this package cannot import package main.
 func TestAdoptStepsNonEmpty(t *testing.T) {
 	if len(AdoptSteps) == 0 {
 		t.Fatal("AdoptSteps is empty")

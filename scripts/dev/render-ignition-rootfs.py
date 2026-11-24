@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Render the files declared in an Ignition config into a directory tree, so the
-# files Rudder Virt OS injects via server.bu can be overlaid into the Layer-2 test
-# container (`make test-container`). This reads the *generated* Ignition — the same
-# artifact embedded in the ISO — so the test environment never drifts from what
-# actually ships.
+# Render the files that an Ignition config declares into a directory tree.
+# Thus the files that Rudder Virt OS adds through server.bu can go over the
+# Layer-2 test container (`make test-container`). This script reads the
+# generated Ignition, the same file that is embedded in the ISO, so the test
+# environment always matches what ships.
 #
-# Inline content (server.bu `inline:`, `local:` files, and `trees:`) is written
-# verbatim. Remote content (`source: https://...`, e.g. the k3s binary or the
-# kubevirt manifests) is skipped by default because it is large and network-bound;
-# set FETCH_REMOTE=1 to download it too.
+# Inline content (server.bu `inline:`, `local:` files, and `trees:`) is
+# written with no change. Remote content (`source: https://...`, for example
+# the k3s binary or the kubevirt manifests) is skipped by default, because it
+# is large and needs the network. Set FETCH_REMOTE=1 to download it too.
 #
-# Local overrides: some files ship via a remote `source:` that is only reachable
-# in the real boot flow (e.g. /usr/local/bin/ruddervirt-setup, fetched over the
-# QEMU host loopback), yet exist as a local build artifact during development.
-# Set LOCAL_FILE_OVERRIDES to a comma/newline-separated list of
-# `ignition-path=local-path` pairs to write those files from the local artifact
-# instead of fetching/skipping them. The Ignition mode still applies.
+# Local overrides: some files come from a remote `source:` that works only in
+# the real boot flow (for example /usr/local/bin/ruddervirt-setup, which
+# comes over the QEMU host loopback). During development, they exist as local
+# build files. Set LOCAL_FILE_OVERRIDES to a list of
+# `ignition-path=local-path` pairs, separated by commas or new lines. The
+# script then writes those files from the local build file and does not fetch
+# or skip them. The Ignition mode still applies.
 #
 # Usage: render-ignition-rootfs.py <ignition.json> <output-dir>
 
@@ -54,8 +55,9 @@ def parse_overrides(spec: str) -> dict[str, str]:
 
 
 def decompress(data: bytes, compression: str | None) -> bytes:
-    # Butane gzip-compresses inline/local contents by default and records it in
-    # `contents.compression`; Ignition decompresses on boot
+    # By default, Butane compresses inline and local content with gzip and
+    # records this in `contents.compression`. Ignition decompresses it at
+    # boot.
     if compression == "gzip":
         return gzip.decompress(data)
     if compression:
@@ -85,9 +87,10 @@ def main() -> int:
         source = contents.get("source")
         override = overrides.get(path)
         if override is not None:
-            # A local build artifact stands in for a file whose real source is
-            # unreachable at render time; take its bytes verbatim (not gzip'd, so
-            # no `contents.compression` decode applies).
+            # A local build file replaces a file whose real source is not
+            # reachable at render time. Use its bytes with no change. They
+            # are not compressed, so no `contents.compression` decode
+            # applies.
             local = Path(override)
             if not local.is_file():
                 skipped.append(f"{path} (override {override} missing)")

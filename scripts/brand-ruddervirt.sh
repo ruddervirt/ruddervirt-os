@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Apply Rudder Virt OS branding on the installed system. Runs on every boot so it
-# stays correct across OS updates:
-#   - /etc/os-release PRETTY_NAME (kept in sync with the read-only
-#     /usr/lib/os-release; only PRETTY_NAME is overridden)
-#   - the GRUB/BLS boot-menu entry titles under /boot/loader/entries (ostree
-#     regenerates these on each deployment, so we re-apply the branding)
+# Apply the Rudder Virt OS branding on the installed system. It runs on each
+# boot, so it stays correct after OS updates. It changes:
+#   - PRETTY_NAME in /etc/os-release. The rest of the file stays the same as
+#     the read-only /usr/lib/os-release. Only PRETTY_NAME changes.
+#   - The GRUB/BLS boot-menu entry titles under /boot/loader/entries. ostree
+#     writes these again on each deployment, so the script applies the
+#     branding again.
 #
-# Branding is cosmetic, so this is best-effort and never fails the unit.
+# The branding is cosmetic. A failure is not an error, and the script never
+# fails the unit.
 set -uo pipefail
 
 PRETTY_NAME="Rudder Virt OS"
@@ -27,12 +29,12 @@ brand_os_release() {
 }
 
 brand_boot_entries() {
-  # Nothing to rebrand (already branded, or no entries)? Skip the remount so we
-  # leave /boot read-only on the common path.
+  # If there is nothing to change (already branded, or no entries), skip the
+  # remount, so /boot stays read-only in the usual case.
   /usr/bin/grep -sq 'Fedora CoreOS' /boot/loader/entries/*.conf || return 0
 
-  # /boot is mounted read-only on Fedora CoreOS; remount it read-write just long
-  # enough to rewrite the titles, then restore the read-only mount.
+  # /boot is mounted read-only on Fedora CoreOS. Mount it read-write only
+  # long enough to write the titles, then mount it read-only again.
   /usr/bin/mount -o remount,rw /boot 2>/dev/null || return 0
   local entry
   for entry in /boot/loader/entries/*.conf; do

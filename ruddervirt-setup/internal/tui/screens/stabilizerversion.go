@@ -12,32 +12,34 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// StabilizerVersionModel is the guarded chart-version-change confirm+apply
-// screen's sub-model (screenStabilizerVersionConfirm/Apply) - reached from
-// the Update screen's "Aileron version" row once stabilizer is detected
-// (see UpdateModel's doc comment on the versions.aileron special-casing
-// that dispatches into this group, which stays in app.go since it's
-// cross-group routing). The fifth and last screen group to wire in
-// internal/tui/pipeline's generic step-runner: Pipeline backs
-// screenStabilizerVersionApply exactly the way
-// StabilizerSettingsModel.Pipeline backs screenStabilizerSettingsApply,
-// for a freshly-built two-step pipeline (patch, then watch the rollout -
-// stabilizerVersionApplySteps) built from an already-validated patch
-// (internal/stabilizer's PlanStabilizerVersionUpgrade) instead of a single
-// setting's value.
+// StabilizerVersionModel is the sub-model of the confirm and apply screens
+// for a guarded chart-version change (screenStabilizerVersionConfirm and
+// screenStabilizerVersionApply). The "Aileron version" row of the Update
+// screen opens it after stabilizer is detected. The doc comment of
+// UpdateModel describes the special case for versions.aileron that sends the
+// operator to this group. That logic stays in app.go, because it is routing
+// between groups.
 //
-// Deliberately holds no Update method of its own - same reasoning as
-// StabilizerSettingsModel: the picker's choice (screenUpdateVersions)
-// validates and populates Target/Patch/ClearedPins via
-// internal/stabilizer.PlanStabilizerVersionUpgrade, and this screen's own
-// "yes" submit launches Pipeline via pipeline.New - both stay in app.go,
-// called directly against this struct's fields.
+// Pipeline runs screenStabilizerVersionApply in the same way that
+// StabilizerSettingsModel.Pipeline runs screenStabilizerSettingsApply. Here
+// the pipeline is a new pipeline with two steps (patch, then watch the
+// rollout, from stabilizerVersionApplySteps). It comes from a patch that is
+// already validated (PlanStabilizerVersionUpgrade in internal/stabilizer),
+// not from the value of one setting.
+//
+// It has no Update method, on purpose, for the same reason as
+// StabilizerSettingsModel. The choice in the picker (screenUpdateVersions)
+// validates and fills Target, Patch, and ClearedPins with
+// internal/stabilizer.PlanStabilizerVersionUpgrade. The "yes" of this screen
+// starts Pipeline with pipeline.New. Both stay in app.go, which uses the
+// fields of this struct directly.
 type StabilizerVersionModel struct {
-	// Target/Patch/ClearedPins carry PlanStabilizerVersionUpgrade's
-	// validated result from the picker confirm into ViewConfirm's summary
-	// and, on "yes", into Pipeline - the patch is built once (at pick
-	// time, package main's app.go), not re-derived at confirm time, so
-	// what's shown is exactly what gets applied.
+	// Target, Patch, and ClearedPins carry the validated result of
+	// PlanStabilizerVersionUpgrade from the picker confirm into the summary
+	// of ViewConfirm. On "yes", they go into Pipeline. The patch is made one
+	// time, when the operator selects the version (in app.go of package
+	// main), and not again at confirm time. Thus the screen shows exactly
+	// what is applied.
 	Target       string
 	Patch        []byte
 	ClearedPins  []string
@@ -47,10 +49,10 @@ type StabilizerVersionModel struct {
 	Pipeline pipeline.Model
 }
 
-// ClearConfirm blanks and blurs ConfirmInput and clears ConfirmError,
-// leaving Target/Patch/ClearedPins/Pipeline untouched - app.go calls this
-// when Esc cancels screenStabilizerVersionConfirm straight back to Update
-// (Pipeline is already zero there).
+// ClearConfirm empties ConfirmInput, removes its focus, and clears
+// ConfirmError. It does not change Target, Patch, ClearedPins, or Pipeline.
+// app.go calls it when Esc cancels screenStabilizerVersionConfirm directly
+// back to Update (Pipeline is already zero then).
 func (m StabilizerVersionModel) ClearConfirm() StabilizerVersionModel {
 	m.ConfirmInput.SetValue("")
 	m.ConfirmInput.Blur()
@@ -58,10 +60,10 @@ func (m StabilizerVersionModel) ClearConfirm() StabilizerVersionModel {
 	return m
 }
 
-// Reset clears every field back to its zero value, including
-// Target/Patch/ClearedPins/Pipeline (left untouched by ClearConfirm above) -
-// called by app.go's generic cross-group Esc handler when abandoning a
-// flow back to screenMenu.
+// Reset sets each field back to its zero value, also Target, Patch,
+// ClearedPins, and Pipeline, which ClearConfirm above does not change. The
+// general Esc handler in app.go calls it when it leaves a flow and goes back
+// to screenMenu.
 func (m StabilizerVersionModel) Reset() StabilizerVersionModel {
 	m = m.ClearConfirm()
 	m.Target = ""
@@ -72,9 +74,9 @@ func (m StabilizerVersionModel) Reset() StabilizerVersionModel {
 }
 
 // ViewConfirm renders screenStabilizerVersionConfirm. current is the
-// declared version to compare against ("(unset)" if none), passed in by
-// app.go since it requires the root Model's stabilizerSettingsState cache
-// (cross-group, per package doc).
+// declared version to compare with ("(unset)" if there is none). app.go
+// gives it, because it needs the stabilizerSettingsState cache of the root
+// Model (state between groups, see the package doc).
 func (m StabilizerVersionModel) ViewConfirm(current string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Version Change") + "\n\n"
 	s += fmt.Sprintf("%s -> %s\n", current, m.Target)
@@ -92,11 +94,10 @@ func (m StabilizerVersionModel) ViewConfirm(current string) string {
 	return s
 }
 
-// ViewApply renders screenStabilizerVersionApply - the running apply
-// pipeline itself - via pipeline.Model.View. Unlike
-// StabilizerSettingsModel.ViewApply (which returns to Settings), both
-// hints point back to Update - this is only ever reached from
-// screenUpdateVersions.
+// ViewApply renders screenStabilizerVersionApply, the running apply
+// pipeline, with pipeline.Model.View. StabilizerSettingsModel.ViewApply goes
+// back to Settings, but both hints here point back to Update, because only
+// screenUpdateVersions opens this screen.
 func (m StabilizerVersionModel) ViewApply(visibleLines int) string {
 	return m.Pipeline.View(
 		fmt.Sprintf("Patching to %s...", m.Target),

@@ -18,17 +18,17 @@ type passwordCheckMsg struct {
 }
 
 // passwordFinalizedMsg carries the result of finalizePasswordChangeCmd back
-// into Update - recording cfg.System.PasswordChanged and removing the
-// stale credentials banner, once the admin password is known to differ
-// from the default.
+// into Update. When the admin password is known to be different from the
+// default, that command records cfg.System.PasswordChanged and removes the
+// old credentials banner.
 type passwordFinalizedMsg struct {
 	cfg config.Config
 	err error
 }
 
-// checkPasswordChangedCmd runs as a tea.Cmd (its own goroutine) since
-// password.CheckAdminPassword shells out via sudo and would otherwise
-// block the UI loop - same reasoning as saveSettingCmd in config.go.
+// checkPasswordChangedCmd runs as a tea.Cmd, on its own goroutine, because
+// password.CheckAdminPassword runs a command through sudo and would block
+// the UI loop. saveSettingCmd in config_bridge.go has the same reason.
 func checkPasswordChangedCmd() tea.Cmd {
 	return func() tea.Msg {
 		state, err := password.CheckAdminPassword()
@@ -36,25 +36,24 @@ func checkPasswordChangedCmd() tea.Cmd {
 	}
 }
 
-// finalizePasswordChangeCmd locks the root account, then persists
-// cfg.System.PasswordChanged/RootLocked=true so future "configure" entries
-// skip re-checking /etc/shadow, then removes the now-stale credentials
-// banner.
+// finalizePasswordChangeCmd locks the root account. Then it saves
+// cfg.System.PasswordChanged=true and RootLocked=true, so later "configure"
+// entries do not read /etc/shadow again. Then it removes the credentials
+// banner, which is now wrong.
 //
-// Locking root here (rather than only in server.bu) is what fixes up a node
-// installed from an image that baked the same well-known default hash into
-// root as into admin: every path that confirms the admin password funnels
-// through this one command. The lock is deliberately fatal rather than
-// best-effort - silently leaving a known root password in place is the exact
-// failure this guards against, and the operator is better off seeing the
-// error than reaching Settings believing the node is secured.
+// The root lock is here, and not only in server.bu, to fix nodes from an
+// older image that gave root the same public default hash as admin. Each
+// path that confirms the admin password goes through this one command. A
+// lock failure is fatal, on purpose. To leave a known root password with no
+// message is exactly the failure that this prevents. It is better that the
+// operator sees the error than gets to Settings and thinks that the node is
+// secure.
 //
-// The AdminCanLogIn check in front of it is the counterweight: root's
-// password is the fallback route in, and server.bu provisions no SSH keys,
-// so locking root on a node whose admin account is itself locked or
-// password-less would leave no way in at all. Refusing to lock leaves the
-// node reachable and the problem visible, which beats a node that can only
-// be recovered from the bootloader.
+// The AdminCanLogIn check before the lock is the balance. The root password
+// is the fallback way to log in, and server.bu adds no SSH keys. If the
+// admin account is locked or has no password, a root lock leaves no way to
+// log in. A refusal to lock keeps the node reachable and shows the problem.
+// That is better than a node that only a bootloader recovery can fix.
 func finalizePasswordChangeCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		canLogIn, err := password.AdminCanLogIn()
@@ -69,10 +68,11 @@ func finalizePasswordChangeCmd(cfg config.Config) tea.Cmd {
 		if err := password.LockRootAccount(); err != nil {
 			return passwordFinalizedMsg{err: err}
 		}
-		// Confirm it actually took before recording RootLocked=true, which is
-		// what stops "configure" ever checking again: a cfg claiming the node
-		// is locked down while root still answers to the old well-known
-		// password is the one outcome worth a second syscall to rule out.
+		// Make sure that the lock worked before the code records
+		// RootLocked=true, because that value stops all later checks by
+		// "configure". A configuration that says that the node is locked
+		// while root still accepts the old public password is the one result
+		// that is worth a second system call to prevent.
 		locked, err := password.RootIsLocked()
 		if err != nil {
 			return passwordFinalizedMsg{err: err}
@@ -85,9 +85,9 @@ func finalizePasswordChangeCmd(cfg config.Config) tea.Cmd {
 		if err := config.SaveConfig(cfg, config.ConfigPath); err != nil {
 			return passwordFinalizedMsg{err: err}
 		}
-		// Best-effort: the banner is cosmetic, and the password itself is
-		// already changed and recorded - a failure removing it shouldn't
-		// block the operator from reaching Settings.
+		// A failure here is not fatal. The banner is cosmetic, and the
+		// password is already changed and recorded. A failure to remove the
+		// banner must not block the operator from Settings.
 		_ = password.RemoveCredentialsBanner()
 		return passwordFinalizedMsg{cfg: cfg}
 	}

@@ -9,25 +9,27 @@ import (
 	"github.com/charmbracelet/x/term"
 )
 
-// numpadKeySS3 maps the third byte of the VT220/xterm "application keypad
-// mode" SS3 sequence (ESC O <byte>) for the numpad's digits and Enter to
-// the plain ASCII byte bubbletea already parses as that key from the main
-// keyboard. bubbletea's sequence table (key.go) only maps ESC O A-D
-// (arrows) and P-S (F1-F4), so on a terminal left in application keypad
-// mode (e.g. by a prior ncurses program that didn't reset it), a numpad
-// digit or Enter would otherwise decode as garbage - see
-// rewriteNumpadSequences/numpadKeyStdin.
+// numpadKeySS3 maps the third byte of the SS3 sequence (ESC O <byte>) of the
+// VT220 and xterm "application keypad mode", for the numpad digits and
+// Enter. It maps each byte to the plain ASCII byte that bubbletea already
+// reads as that key from the main keyboard.
+//
+// The sequence table of bubbletea (key.go) maps only ESC O A-D (arrows) and
+// P-S (F1-F4). A terminal can stay in application keypad mode, for example
+// after an ncurses program that did not reset it. On that terminal, a numpad
+// digit or Enter becomes unreadable bytes without this map. See
+// rewriteNumpadSequences and numpadKeyStdin.
 var numpadKeySS3 = map[byte]byte{
 	'p': '0', 'q': '1', 'r': '2', 's': '3', 't': '4',
 	'u': '5', 'v': '6', 'w': '7', 'x': '8', 'y': '9',
 	'M': '\r', // keypad Enter
 }
 
-// rewriteNumpadSequences rewrites every ESC O <byte> run in b that
-// numpadKeySS3 recognizes into its single-byte replacement, compacting b in
-// place, and returns the new length. A sequence split across two Read calls
-// (not expected from a real terminal) is left untouched and falls through to
-// bubbletea's own parser.
+// rewriteNumpadSequences changes each ESC O <byte> sequence in b that
+// numpadKeySS3 knows into its one-byte replacement. It makes b shorter in
+// place and returns the new length. If a sequence is split across two Read
+// calls, it does not change the sequence, and the bubbletea parser handles
+// it. A real terminal does not split sequences.
 func rewriteNumpadSequences(b []byte) int {
 	w := 0
 	for r := 0; r < len(b); {
@@ -46,11 +48,11 @@ func rewriteNumpadSequences(b []byte) int {
 	return w
 }
 
-// numpadKeyStdin wraps a terminal file, rewriting numpad SS3 sequences (see
-// rewriteNumpadSequences) before bubbletea's ANSI parser sees them. Embeds
-// *os.File so it still satisfies the io.ReadWriteCloser+Fd() interfaces
-// bubbletea/cancelreader need for raw mode and cancelable reads - only Read
-// is overridden.
+// numpadKeyStdin wraps a terminal file and changes numpad SS3 sequences (see
+// rewriteNumpadSequences) before the ANSI parser of bubbletea reads them. It
+// embeds *os.File, so it still has the io.ReadWriteCloser and Fd()
+// interfaces that bubbletea and cancelreader need for raw mode and reads
+// that can be cancelled. It replaces only Read.
 type numpadKeyStdin struct {
 	*os.File
 }
@@ -63,9 +65,9 @@ func (s numpadKeyStdin) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// ProgramOptions wraps stdin in numpadKeyStdin only when it's actually a
-// terminal; otherwise returns nil so bubbletea's default input handling
-// (opening /dev/tty as needed) applies unchanged.
+// ProgramOptions wraps stdin in numpadKeyStdin only if stdin is a terminal.
+// If not, it returns nil, and the default input handling of bubbletea (which
+// opens /dev/tty if necessary) applies with no change.
 func ProgramOptions() []tea.ProgramOption {
 	if term.IsTerminal(os.Stdin.Fd()) {
 		return []tea.ProgramOption{tea.WithInput(numpadKeyStdin{os.Stdin})}

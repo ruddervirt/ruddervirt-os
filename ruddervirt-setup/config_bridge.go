@@ -7,9 +7,13 @@ import (
 	"ruddervirt-setup/internal/config"
 )
 
-// saveSettingCmd persists cfg after a settings-field edit as a tea.Cmd (its
-// own goroutine), so a slow/root-owned-directory write never blocks the UI
-// loop - same reasoning as checkPasswordChangedCmd in password.go.
+// saveSettingCmd saves cfg after a settings field changes, and does nothing
+// more. Settings only validates and records the change. The install is the
+// only place that applies it (see the "Applying settings" install step).
+// saveSettingCmd runs as a tea.Cmd, on its own goroutine, because
+// config.SaveConfig runs a command through sudo, and a slow write or a write
+// to a directory that root owns must not block the UI loop.
+// checkPasswordChangedCmd in password.go has the same reason.
 func saveSettingCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		return settingsSavedMsg{err: config.SaveConfig(cfg, config.ConfigPath)}

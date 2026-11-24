@@ -85,12 +85,13 @@ func TestStabilizerVersionApplySteps(t *testing.T) {
 	})
 
 	t.Run("step 2 never hard-fails on a job-completion-wait timeout - the patch already landed", func(t *testing.T) {
-		// Regression test: k3s's helm-controller replaces (rather than
-		// patches) the existing helm-install-<name> Job on a spec.version
-		// change, which can take a while (see waitForStabilizerRolloutStep's
-		// doc comment, stabilizer_settings_tui.go) - a timeout here used to
-		// be reported as a flat "Failed" even though step 1's merge patch
-		// had already committed. Must now be reported as done, not failed.
+		// Regression test: on a spec.version change, the k3s helm-controller
+		// replaces the existing helm-install-<name> Job and does not patch
+		// it. This can take a long time (see the doc comment of
+		// waitForStabilizerRolloutStep in stabilizer_settings_tui.go). A
+		// timeout here was reported as "Failed", but the merge patch of step
+		// 1 was already committed. It must now be reported as done, not
+		// failed.
 		var sawDeployWait bool
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			switch {

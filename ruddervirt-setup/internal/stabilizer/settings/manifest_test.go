@@ -56,9 +56,10 @@ func TestStabilizerSettingDefsLoaded(t *testing.T) {
 		}
 	}
 
-	// The two watchdog timeouts have min: 1, not 0 - the agent reads them
-	// with a positive-only parse, so a 0 would silently resolve to the
-	// chart default and the reported value would disagree with the resource.
+	// The two watchdog timeouts have min: 1, not 0. The agent reads them
+	// with a parse that accepts only positive values. Thus a 0 becomes the
+	// chart default with no message, and the reported value does not agree
+	// with the resource.
 	for _, key := range []string{"watchdog_vm_timeout_minutes", "watchdog_max_vm_runtime_minutes"} {
 		d, _ := StabilizerSettingByKey(key)
 		if d.Min != 1 {

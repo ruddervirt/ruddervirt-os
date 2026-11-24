@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package power holds the main menu's "power options" submenu's one
-// destructive action - reboot - a single systemctl call handed to systemd,
-// same shape as internal/osupdate's rpm-ostree step. Deliberately no
-// shutdown counterpart: powering off entirely takes the host - and every VM
-// on it - offline until someone physically (or via the hypervisor's own
-// out-of-band management) turns it back on, with no way back from inside
-// this TUI; an operator who genuinely needs that can still reach `shutdown`
-// from the shell menu entry.
+// Package power holds the reboot action of the "power options" submenu. The
+// reboot is one systemctl call to systemd, like the rpm-ostree step in
+// internal/osupdate.
+//
+// The package has no shutdown action on purpose. A shutdown stops the host
+// and all VMs on it. They stay off until a person starts the host again at
+// the machine or through out-of-band management. The TUI cannot start the
+// host again. If an operator must shut down the host, they can run
+// `shutdown` from the shell menu entry.
 package power
 
 import (
@@ -16,16 +17,16 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// SystemctlBinPath is FCOS's systemctl, run below with a single "reboot" arg.
+// SystemctlBinPath is the path of systemctl on Fedora CoreOS. RebootSteps
+// runs it with the one argument "reboot".
 const SystemctlBinPath = "/usr/bin/systemctl"
 
 // RebootStepLabel names the single step in RebootSteps.
 const RebootStepLabel = "Rebooting"
 
-// RebootSteps is screens.PowerModel's reboot pipeline: `systemctl reboot`
-// hands off to systemd and returns almost immediately - the actual reboot
-// happens moments later, asynchronously, once systemd finishes stopping
-// services.
+// RebootSteps is the reboot pipeline of screens.PowerModel. `systemctl
+// reboot` gives the reboot to systemd and returns almost immediately. The
+// reboot starts a short time later, after systemd stops the services.
 var RebootSteps = []installsteps.Step{
 	{
 		Label: RebootStepLabel,

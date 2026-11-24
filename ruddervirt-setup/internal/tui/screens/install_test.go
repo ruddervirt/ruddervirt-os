@@ -15,14 +15,16 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// installStep builds a synthetic installsteps.Step that reports one output
-// line then finishes (successfully unless err != nil) - deliberately NOT
-// the real installSteps var (install_steps.go, package main): those steps'
-// Run funcs reach past the exec.CommandRunner seam (e.g.
-// network.ApplyNetworkConfig, config.WriteZincatiConfig) and would perform
-// real system changes the instant LaunchStep's goroutine starts. A
-// synthetic step proves InstallModel wires pipeline.Model/pipeline.New
-// correctly without that risk, same as internal/tui/pipeline's own tests.
+// installStep makes a test installsteps.Step that reports one output line
+// and then finishes. It succeeds unless err is not nil.
+//
+// It is not the real installSteps variable (install_steps.go in package
+// main), on purpose. The Run functions of those steps go past the
+// exec.CommandRunner interface (for example network.ApplyNetworkConfig and
+// config.WriteZincatiConfig). They make real system changes as soon as the
+// goroutine of LaunchStep starts. A test step shows that InstallModel
+// connects pipeline.Model and pipeline.New correctly, without that risk. The
+// tests of internal/tui/pipeline do the same.
 func installStep(label string, err error) installsteps.Step {
 	return installsteps.Step{
 		Label: label,
@@ -33,9 +35,9 @@ func installStep(label string, err error) installsteps.Step {
 	}
 }
 
-// drainPipeline runs cmd (and every cmd Update returns) until m reaches a
-// terminal state - same drain-before-return pattern internal/tui/pipeline's
-// own tests follow, avoiding a leaked goroutine after the test exits.
+// drainPipeline runs cmd, and each cmd that Update returns, until m gets to
+// an end state. The tests of internal/tui/pipeline use the same pattern.
+// Thus no goroutine stays after the test ends.
 func drainPipeline(t *testing.T, m pipeline.Model, cmd tea.Cmd, cfg config.Config) pipeline.Model {
 	t.Helper()
 	for i := 0; ; i++ {
@@ -85,11 +87,11 @@ func TestInstallModelViewConfirm(t *testing.T) {
 	}
 }
 
-// TestInstallModelPipelineWiringAdvancesToDone exercises pipeline.New/
-// pipeline.Model.Update exactly the way app.go wires them into
-// InstallModel.Pipeline on screenInstallConfirm's "yes" press, using
-// synthetic steps - confirming the plumbing advances a pipeline to Done
-// end-to-end.
+// TestInstallModelPipelineWiringAdvancesToDone uses pipeline.New and
+// pipeline.Model.Update in the same way that app.go connects them to
+// InstallModel.Pipeline on the "yes" press of screenInstallConfirm. It uses
+// test steps. It makes sure that the connection moves a pipeline to Done
+// from start to end.
 func TestInstallModelPipelineWiringAdvancesToDone(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", nil), installStep("second", nil)}
 	cfg := config.Config{}
@@ -111,8 +113,8 @@ func TestInstallModelPipelineWiringAdvancesToDone(t *testing.T) {
 	}
 }
 
-// TestInstallModelPipelineWiringStopsOnFailure mirrors the above for a
-// failing step.
+// TestInstallModelPipelineWiringStopsOnFailure is the same test as above for
+// a step that fails.
 func TestInstallModelPipelineWiringStopsOnFailure(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", errors.New("boom"))}
 	cfg := config.Config{}
@@ -167,9 +169,9 @@ func TestInstallModelResetClearsPlanConfirmAndPipeline(t *testing.T) {
 	}
 }
 
-// TestInstallModelViewConfirmJoining covers the join preamble: a node joining
-// an existing cluster skips the cluster-wide steps, so the "30+ minutes,
-// mostly waiting for storage" warning would be actively misleading.
+// TestInstallModelViewConfirmJoining tests the text for a join. A node that
+// joins an existing cluster skips the cluster-wide steps, so the warning
+// about "more than 30 minutes" for the storage is wrong for it.
 func TestInstallModelViewConfirmJoining(t *testing.T) {
 	steps := []installsteps.Step{installStep("Applying kube-ovn", nil)}
 	m := InstallModel{

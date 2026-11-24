@@ -83,10 +83,10 @@ func TestSetHostname(t *testing.T) {
 			if len(fields) < 2 {
 				continue
 			}
-			// fields[1] is the wrapped command's path (fields[0] is "sudo");
-			// exact equality since "/usr/bin/hostname" is a substring of
-			// "/usr/bin/hostnamectl" and CmdContains/HasField would conflate
-			// the two.
+			// fields[1] is the path of the wrapped command, because
+			// fields[0] is "sudo". The test compares for exact equality.
+			// "/usr/bin/hostname" is a substring of "/usr/bin/hostnamectl",
+			// so CmdContains and HasField cannot tell the two apart.
 			switch fields[1] {
 			case "/usr/bin/tee":
 				sawTee = true

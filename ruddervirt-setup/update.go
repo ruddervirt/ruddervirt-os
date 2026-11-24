@@ -8,13 +8,13 @@ import (
 	"ruddervirt-setup/internal/versions"
 )
 
-// selfUpdateAvailableMsg is a background, passive check for whether a newer
-// ruddervirt-setup release exists - purely for the Update screen's
-// "available" icon (see updateRowHasUpgrade, view.go). Unlike
-// checkForUpdateCmd/updateCheckMsg below (which drives the interactive
-// checking -> confirm flow), this never changes m.current, so it's safe to
-// fire unconditionally from Init() - best-effort, same shape as
-// fetchAileronVersionsCmd/fetchK3sVersionsCmd.
+// selfUpdateAvailableMsg is the result of a passive background check: is
+// there a newer ruddervirt-setup release? It is only for the "available"
+// icon of the Update screen (see screens.UpdateRowHasUpgrade).
+// checkForUpdateCmd and updateCheckMsg below run the interactive check and
+// confirm flow. This check never changes m.current, so Init() can start it
+// on each launch. A failure is not an error, like fetchAileronVersionsCmd
+// and fetchK3sVersionsCmd.
 type selfUpdateAvailableMsg struct {
 	available bool
 }
@@ -30,7 +30,7 @@ func checkSelfUpdateAvailableCmd() tea.Cmd {
 	}
 }
 
-// updateCheckMsg reports the result of checkForUpdateCmd back to Update().
+// updateCheckMsg carries the result of checkForUpdateCmd back to Update().
 type updateCheckMsg struct {
 	latestVersion string
 	binaryURL     string
@@ -39,10 +39,11 @@ type updateCheckMsg struct {
 	err           error
 }
 
-// checkForUpdateCmd hits GitHub for the latest ruddervirt-setup release,
-// compares it against the running binary's version, and (if newer) fetches
-// the checksum file so it's ready to hand straight to selfupdate.UpdateSteps
-// without another round-trip after the user confirms.
+// checkForUpdateCmd asks GitHub for the latest ruddervirt-setup release and
+// compares it with the version of the running binary. If the release is
+// newer, it also downloads the checksum file. Thus selfupdate.UpdateSteps
+// can use it immediately after the user confirms, with no other network
+// call.
 func checkForUpdateCmd() tea.Cmd {
 	return func() tea.Msg {
 		rel, err := selfupdate.FetchLatestSetupRelease()

@@ -14,44 +14,42 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// InstallModel is the install wizard's sub-model (screenInstall,
-// screenInstallPlanning, screenInstallConfirm) - the first screen group to
-// wire in internal/tui/pipeline's generic step-runner: PlanLines/
-// ConfirmInput/ConfirmError back the two pre-execution screens, and
-// Pipeline is the step-runner itself once the operator confirms.
+// InstallModel is the sub-model of the install wizard (screenInstall,
+// screenInstallPlanning, screenInstallConfirm). PlanLines, ConfirmInput, and
+// ConfirmError are for the two screens before the run. Pipeline is the
+// step-runner after the operator confirms.
 //
-// Reached from BOTH the Settings screen's Apply row and the Update
-// screen's Apply-upgrades row - which one to return to on Esc
-// (installConfirmOrigin) is cross-group routing and stays on the root
-// Model (see package doc). The confirm screen's own rendering/yes-no
-// handling is install-group-local (same UI regardless of origin); only
-// "which screen to return to" is cross-group.
+// The Apply row of the Settings screen and the Apply-upgrades row of the
+// Update screen both open it. The screen that Esc goes back to
+// (installConfirmOrigin) is routing between groups, so it stays on the root
+// Model (see the package doc). The confirm screen renders and handles yes or
+// no in the same way for both origins, so that logic stays in this group.
 type InstallModel struct {
-	// PlanLines carries computeInstallPlanCmd's per-step dry-run preview
-	// (one line per installSteps entry, same order/index) into
-	// ViewConfirm's plan summary.
+	// PlanLines carries the dry-run preview from computeInstallPlanCmd into
+	// the plan summary of ViewConfirm. It has one line for each installSteps
+	// entry, in the same order.
 	PlanLines    []string
 	ConfirmInput textinput.Model
 	ConfirmError string
 	Pipeline     pipeline.Model
 }
 
-// Update forwards key presses to ConfirmInput. The yes/no submit logic
-// (launching the pipeline via pipeline.New, which needs
-// installSteps/config.Config) and confirm/cancel Esc handling stay in
-// app.go, called directly against this struct's fields - same convention
-// as SettingsModel.
+// Update sends key presses to ConfirmInput. The yes or no submit logic stays
+// in app.go, because it starts the pipeline with pipeline.New, which needs
+// installSteps and config.Config. The Esc handling for confirm and cancel
+// also stays in app.go. app.go uses the fields of this struct directly, like
+// for SettingsModel.
 func (m InstallModel) Update(msg tea.Msg) (InstallModel, tea.Cmd) {
 	var cmd tea.Cmd
 	m.ConfirmInput, cmd = m.ConfirmInput.Update(msg)
 	return m, cmd
 }
 
-// Reset clears PlanLines/ConfirmInput/ConfirmError/Pipeline back to their
-// zero values. app.go calls this both when screenInstallConfirm is
-// cancelled back to installConfirmOrigin (Pipeline is already zero there)
-// and from the generic cross-group Esc handler that abandons any flow back
-// to screenMenu.
+// Reset sets PlanLines, ConfirmInput, ConfirmError, and Pipeline back to
+// their zero values. app.go calls it when screenInstallConfirm is cancelled
+// back to installConfirmOrigin (Pipeline is already zero then). The general
+// Esc handler, which leaves any flow and goes back to screenMenu, also calls
+// it.
 func (m InstallModel) Reset() InstallModel {
 	m.PlanLines = nil
 	m.ConfirmInput.SetValue("")
@@ -61,26 +59,26 @@ func (m InstallModel) Reset() InstallModel {
 	return m
 }
 
-// ViewPlanning renders screenInstallPlanning. Holds no state of its own
-// (computing the plan is a brief background step - see
-// computeInstallPlanCmd in install_steps.go); kept as a method so every
-// screen in this group renders from the same place.
+// ViewPlanning renders screenInstallPlanning. It has no state, because the
+// plan is a short background step (see computeInstallPlanCmd in
+// install_steps.go). It is a method so that all screens in this group render
+// from the same place.
 func (m InstallModel) ViewPlanning() string {
 	return "\nComputing install plan...\n"
 }
 
 // ViewConfirm renders screenInstallConfirm. steps is installSteps
-// (install_steps.go), passed in rather than imported since
-// internal/installsteps.Step is this package's dependency-free type but
-// the actual install pipeline var still lives in package main.
+// (install_steps.go). It is a parameter and not an import, because
+// internal/installsteps.Step is the type of this package with no
+// dependencies, but the install pipeline variable is in package main.
 //
-// joinTarget is package main's cachedClusterJoinTarget: non-empty means this
-// node joins an existing cluster, which changes what the operator is
-// agreeing to. The plan lines below carry the detail - a cluster-wide step
-// is skipped when the cluster already runs what it would apply, and runs
-// when the operator is driving a cluster-wide upgrade from this node (see
-// k3s_bridge.go's planJoinSkip), so this preamble points at them rather
-// than promising either outcome.
+// joinTarget is cachedClusterJoinTarget of package main. If it is not empty,
+// this node joins an existing cluster, which changes what the operator
+// agrees to. The plan lines below give the details. A cluster-wide step is
+// skipped when the cluster already runs what the step applies. It runs when
+// the operator does a cluster-wide upgrade from this node (see planJoinSkip
+// in k3s_bridge.go). Thus this text points to the plan lines and does not
+// promise one result.
 func (m InstallModel) ViewConfirm(steps []installsteps.Step, joinTarget string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Install") + "\n\n"
 	s += "The installation restarts k3s. The Kubernetes API and the running\n"
@@ -118,10 +116,10 @@ func (m InstallModel) ViewConfirm(steps []installsteps.Step, joinTarget string) 
 	return s
 }
 
-// ViewInstall renders screenInstall - the running pipeline itself - via
-// pipeline.Model.View. doneMsg/failedMsg are pre-styled (green outcome +
-// muted "Press Esc to return to menu." hint) - see pipeline.Model.View's
-// doc comment for why.
+// ViewInstall renders screenInstall, the running pipeline, with
+// pipeline.Model.View. doneMsg and failedMsg already have their styles (a
+// green result and a gray "Press Esc to return to menu." hint). See the doc
+// comment of pipeline.Model.View for the reason.
 func (m InstallModel) ViewInstall(visibleLines int) string {
 	return m.Pipeline.View(
 		"Installing Rudder Virt OS...",

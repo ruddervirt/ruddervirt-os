@@ -50,16 +50,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clusterComponentVersionsMsg:
 		m.cachedClusterVersions = msg.versions
-		// Reconcile this node's config up to what the cluster actually runs.
-		// Upward only (config.ReconcileClusterVersions), so this can repair a
-		// node whose config predates an upgrade performed from a different
-		// node - which would otherwise re-apply its own older version and
-		// downgrade the cluster on its next Apply - without ever undoing a
-		// version the operator just picked.
+		// Raise the configuration of this node to the versions that the
+		// cluster runs. config.ReconcileClusterVersions only raises values.
+		// Thus it can repair a node whose configuration is older than an
+		// upgrade from another node. Without the repair, that node applies
+		// its older version again on its next Apply and downgrades the
+		// cluster. It never undoes a version that the operator just
+		// selected.
 		//
-		// Silent and best-effort: it only ever moves a value toward what is
-		// already installed, so there is nothing for the operator to confirm,
-		// and a failed save just means the next start reconciles again.
+		// It shows no message, and a failure is not an error. It only moves
+		// a value toward the version that is already installed, so the
+		// operator has nothing to confirm. A failed save only means that the
+		// next start merges again.
 		if changed := config.ReconcileClusterVersions(&m.cfg, m.versionCache()); len(changed) > 0 {
 			return m, reconcileClusterVersionsCmd(m.cfg)
 		}
@@ -71,9 +73,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case stabilizerDetectedMsg:
 		m.cachedStabilizerDetected = msg.present
 		if msg.present {
-			// Only fetch stabilizer's settings once present is confirmed, so a
-			// node that never adopted it never pays for the extra kubectl
-			// round trip (or an unwanted sudo prompt) just from opening the menu.
+			// Fetch the stabilizer settings only after stabilizer is
+			// confirmed present. Thus a node that never adopted it does not
+			// pay for the extra kubectl call, or an unwanted sudo prompt,
+			// when it opens the menu.
 			return m, loadStabilizerSettingsStateCmd()
 		}
 		return m, nil
@@ -96,8 +99,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tickServiceStatusCmd()
 
 	case serviceStatusRenderTickMsg:
-		// No data to apply - just reschedules, so the next View() re-evaluates
-		// "updated Xs ago" against the current clock, not the last fetch time.
+		// There is no data to apply. This only schedules the next tick, so
+		// the next View() calculates "updated Xs ago" from the current time,
+		// not from the time of the last fetch.
 		return m, tickServiceStatusRenderCmd()
 
 	case stepOutputMsg:
@@ -127,8 +131,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.power.Pipeline, cmd = m.power.Pipeline.Update(msg, m.cfg)
 			return m, cmd
 		default:
-			// Only the install pipeline is left once every other screen
-			// is ruled out - at most one pipeline runs at a time.
+			// When all other screens are ruled out, only the install
+			// pipeline is left. At most one pipeline runs at a time.
 			var cmd tea.Cmd
 			m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.installCfg())
 			return m, cmd
@@ -136,11 +140,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case stepDoneMsg:
 		if m.current == screenPowerApply {
-			// No special-casing on success like the other pipelines here -
-			// systemctl reboot hands off to systemd and this whole process
-			// goes down with the host moments later (see
-			// screens.PowerModel.ViewApply); nothing to re-fetch or re-exec
-			// into first.
+			// There is no special case on success here, unlike the other
+			// pipelines. systemctl reboot gives the reboot to systemd, and
+			// this process stops with the host a short time later (see
+			// screens.PowerModel.ViewApply). There is nothing to fetch again
+			// and no exec to do first.
 			var cmd tea.Cmd
 			m.power.Pipeline, cmd = m.power.Pipeline.Update(msg, m.cfg)
 			return m, cmd
@@ -150,8 +154,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.osUpdate.Pipeline, cmd = m.osUpdate.Pipeline.Update(msg, m.cfg)
 			if m.osUpdate.Pipeline.Done && !wasDone {
-				// Re-check so the row's icon clears once the staged deployment
-				// is reflected, instead of showing stale "available" until restart.
+				// Check again, so the icon of the row disappears after the
+				// staged deployment shows. Without this, the row shows an
+				// old "available" until a restart.
 				return m, checkOSUpdateAvailableCmd()
 			}
 			return m, cmd
@@ -161,9 +166,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.stabilizerVersion.Pipeline, cmd = m.stabilizerVersion.Pipeline.Update(msg, m.cfg)
 			if m.stabilizerVersion.Pipeline.Done && !wasDone {
-				// Re-fetch for real: the rollout wait step already confirmed
-				// stabilizer is Available again, so this picks up
-				// CHART_VERSION/spec.version as they actually landed.
+				// Fetch the real state again. The rollout wait step already
+				// confirmed that stabilizer is Available again, so this gets
+				// CHART_VERSION and spec.version as they were really
+				// applied.
 				return m, loadStabilizerSettingsStateCmd()
 			}
 			return m, cmd
@@ -174,14 +180,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.stabilizerSettings.Pipeline, cmd = m.stabilizerSettings.Pipeline.Update(msg, m.cfg)
 			if m.stabilizerSettings.Pipeline.Done && !wasDone {
 				if m.stabilizerSettingsState != nil {
-					// Optimistically reflect the applied change locally, so
-					// Settings shows "rollout pending -> X" (or the new value
-					// once done) immediately, without another kubectl round trip.
+					// Show the applied change locally before the next fetch.
+					// Thus Settings shows "rollout pending -> X" (or the new
+					// value when it is done) immediately, with no other
+					// kubectl call.
 					settings.SetByPath(m.stabilizerSettingsState.DeclaredValues, m.stabilizerSettings.PendingDef.Path, m.stabilizerSettings.PendingValue)
 				}
-				// Re-fetch for real too: the rollout wait step already
-				// confirmed Available again, so this replaces the optimistic
-				// guess with the actual applied env.
+				// Also fetch the real state again. The rollout wait step
+				// already confirmed Available again, so the real applied env
+				// replaces the local guess.
 				return m, loadStabilizerSettingsStateCmd()
 			}
 			return m, cmd
@@ -197,9 +204,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if m.stabilizerAdopt.Pipeline.Done && !wasDone {
 				stabilizer.ClearPendingSecrets()
-				// Refresh cachedStabilizerDetected (populated once in Init,
-				// never re-fired on its own) so Settings' Aileron field lock
-				// and this action row's visibility update without a restart.
+				// Refresh cachedStabilizerDetected. Init fills it one time,
+				// and nothing else starts the fetch again. Thus the Aileron
+				// field lock in Settings and the visibility of this action
+				// row update without a restart.
 				return m, detectStabilizerCmd()
 			}
 			return m, cmd
@@ -209,16 +217,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			var cmd tea.Cmd
 			m.update.Pipeline, cmd = m.update.Pipeline.Update(msg, m.cfg)
 			if m.update.Pipeline.Done && !wasDone {
-				// Quit immediately (like shellMode/k9sMode): main()'s loop
-				// checks update.Installed and re-execs into the new binary,
-				// which only takes effect once this old process exits.
+				// Quit immediately, like shellMode and k9sMode. The loop in
+				// main() checks update.Installed and runs exec on the new
+				// binary. That works only after this old process exits.
 				m.update.Installed = true
 				return m, tea.Quit
 			}
 			return m, cmd
 		}
-		// Only the install pipeline is left once every other screen is
-		// ruled out - at most one pipeline runs at a time.
+		// When all other screens are ruled out, only the install pipeline is
+		// left. At most one pipeline runs at a time.
 		var cmd tea.Cmd
 		m.install.Pipeline, cmd = m.install.Pipeline.Update(msg, m.installCfg())
 		return m, cmd
@@ -233,11 +241,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case stabilizerSettingsLoadedMsg:
-		// Fetched silently in the background (once stabilizerDetectedMsg
-		// confirms presence, or after a successful apply) - never navigates
-		// on its own. An error only matters if Settings is on screen to show
-		// it; elsewhere it's dropped and rows keep showing "loading..." until
-		// the next successful fetch.
+		// The code fetches this in the background with no message, after
+		// stabilizerDetectedMsg confirms that stabilizer is present, or
+		// after a successful apply. It never changes the screen. An error
+		// matters only if Settings shows it. On other screens, the error is
+		// dropped, and the rows show "loading..." until the next successful
+		// fetch.
 		if msg.err != nil {
 			if m.current == screenSettings {
 				m.settingsError = msg.err.Error()
@@ -322,10 +331,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.password.Error = ""
 			return m, nil
 		}
-		// Already set to something of the operator's own outside this flow
-		// (e.g. upgraded from a version that predates this check, or an
-		// SSH-key-only node with admin locked) - just record it and lock
-		// root, no need to force anything.
+		// The operator already changed the password outside this flow.
+		// Examples are an upgrade from a version that is older than this
+		// check, or a node with SSH keys only and a locked admin. Only
+		// record it and lock root. There is nothing to force.
 		m.password.Saving = true
 		return m, finalizePasswordChangeCmd(m.cfg)
 
@@ -361,8 +370,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case hostnameDeclaredMsg:
 		if m.current != screenHostnameChange {
-			// Silent background reconciliation from Init() (hostname was
-			// already non-default) - just adopt the persisted flag if it saved.
+			// This is the background merge from Init(), because the hostname
+			// was already not the default. If the save succeeded, only take
+			// the saved flag.
 			if msg.err == nil {
 				m.cfg = msg.cfg
 			}
@@ -376,9 +386,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cfg = msg.cfg
 		m.hostname = m.hostname.Reset()
 		if m.hostnameChangeForUpdate {
-			// Resume the "update" flow this was forced from (see
-			// hostnameChangeForUpdate) - same reset as the "update" menu case,
-			// no password check.
+			// Continue the "update" flow that this was forced from (see
+			// hostnameChangeForUpdate). Use the same reset as the "update"
+			// menu case, with no password check.
 			m.hostnameChangeForUpdate = false
 			m.current = screenUpdateVersions
 			m.update = m.update.Reset()
@@ -397,8 +407,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		// Any key other than Esc cancels an armed-but-unconfirmed abort -
-		// see pipeline.Model.HandleEsc.
+		// Any key other than Esc cancels an abort that is armed but not
+		// confirmed. See pipeline.Model.HandleEsc.
 		if p := m.runningPipeline(); p != nil && p.AbortArmed && msg.Type != tea.KeyEsc {
 			*p = p.Disarm()
 		}
@@ -407,24 +417,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case tea.KeyCtrlC:
 			if m.runningPipeline() != nil {
-				// Quitting mid-step must not leave its command running,
-				// orphaned, after this process exits: abort it first, and
-				// main waits for the SIGTERMed commands to exit before
-				// returning (execpkg.WaitForAbortedCommands).
+				// A quit during a step must not leave its command running
+				// and orphaned after this process exits. Abort it first.
+				// main waits until the commands that got SIGTERM exit before
+				// it returns (execpkg.WaitForAbortedCommands).
 				execpkg.AbortSteps()
 			}
 			return m, tea.Quit
 
 		case tea.KeyCtrlS:
-			// screenHostnameChange deliberately has no skip: unlike the
-			// password, the hostname becomes permanently immutable once
-			// install proceeds (hostnameLocked, hostname.go), so it must be
-			// declared for real before Settings/Apply, not deferred. Falls
-			// through to the generic no-op below.
+			// screenHostnameChange has no skip, on purpose. The password can
+			// change later, but the hostname can never change after the
+			// install starts (hostnameLocked in hostname.go). Thus the
+			// operator must set it before Settings and Apply, and cannot
+			// postpone it. The code continues to the general no-op below.
 			if m.current == screenPasswordChange {
-				// Skip for now, not permanently - PasswordChanged stays false,
-				// so the next "configure" entry asks again. Not bound to Esc
-				// (that means cancel/step-back) since skip is its own explicit action.
+				// This skips for now, not for all time. PasswordChanged
+				// stays false, so the next "configure" entry asks again. It
+				// does not use Esc, because Esc means cancel or step back,
+				// and a skip is a separate action.
 				m.current = screenSettings
 				m.settings = m.settings.Reset()
 				m.settingsError = ""
@@ -436,12 +447,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case tea.KeyEsc:
-			// A running pipeline used to swallow Esc outright, leaving no way
-			// out of a hung step short of killing the session. Now Esc arms,
-			// then performs, an abort (and a third press abandons a step that
-			// won't stop) - see pipeline.Model.HandleEsc. Once it ends, the
-			// screen's usual "failed - press Esc to return" handling below
-			// takes over.
+			// Esc lets the operator stop a running pipeline, so a stuck step
+			// has a way out other than ending the session. The first Esc
+			// arms an abort, the second Esc does it, and a third Esc
+			// abandons a step that does not stop (see
+			// pipeline.Model.HandleEsc). After the pipeline ends, the usual
+			// "failed - press Esc to return" handling of the screen below
+			// applies.
 			if p := m.runningPipeline(); p != nil {
 				*p = p.HandleEsc()
 				return m, nil
@@ -453,8 +465,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenPasswordCheck && m.password.Error == "" {
-				// Block Esc only while the check is in flight - once it's
-				// failed, Esc must work so the operator isn't stuck.
+				// Block Esc only while the check runs. After the check
+				// failed, Esc must work, so the operator is not stuck.
 				return m, nil
 			}
 			if m.current == screenInstallPlanning {
@@ -470,10 +482,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if isStabilizerWizardScreen(m.current) {
-				// Cancel straight to Settings, clearing every wizard input -
-				// these are one-way, single-shot entries (unlike
-				// screenPasswordChange's two-field back-navigation), so no
-				// intermediate "step back one field" is needed.
+				// Cancel directly to Settings and clear all inputs of the
+				// wizard. These screens go in one direction only, unlike the
+				// two-field back navigation of screenPasswordChange, so
+				// there is no "back one field" step.
 				m.current = screenSettings
 				m.stabilizerAdopt = m.stabilizerAdopt.ClearInputs()
 				return m, nil
@@ -494,20 +506,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenPowerApply {
-				// Only reachable on Failed in practice - a successful reboot
-				// takes this whole process down with the host before Esc
-				// could ever be pressed (see screens.PowerModel.ViewApply).
-				// Back to wherever this action was launched from, same as
+				// In practice, this happens only on Failed. A successful
+				// reboot stops this process with the host before the
+				// operator can press Esc (see screens.PowerModel.ViewApply).
+				// Go back to the screen that started this action, like
 				// screenPowerConfirm above.
 				m.current = m.powerConfirmOrigin
 				m.power.Pipeline = pipeline.Model{}
 				return m, nil
 			}
 			if m.current == screenPowerConfirm {
-				// Cancel back to wherever this confirm was reached from
-				// (normally the power options list, but the OS-update-done
-				// "press r to reboot" shortcut sends the operator here
-				// directly - see powerConfirmOrigin's doc comment).
+				// Cancel back to the screen that opened this confirm. That
+				// is usually the power options list, but the "press r to
+				// reboot" shortcut after an OS update also comes here
+				// directly. See the doc comment of powerConfirmOrigin.
 				m.current = m.powerConfirmOrigin
 				m.power = m.power.ClearConfirm()
 				return m, nil
@@ -521,15 +533,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenStabilizerSettingsApply {
-				// Done (success or failure) - back to Settings, which already
-				// reflects the outcome (optimistic update on success,
-				// unchanged on failure - see stepDoneMsg above).
+				// Done, with success or failure. Go back to Settings, which
+				// already shows the result: the local update on success, and
+				// no change on failure (see stepDoneMsg above).
 				m.current = screenSettings
 				m.stabilizerSettings.Pipeline = pipeline.Model{}
 				return m, nil
 			}
 			if m.current == screenStabilizerSettingsConfirm {
-				// Cancel back to Settings - it's an ordinary row there (see
+				// Cancel back to Settings. This is a usual row there (see
 				// screens.SettingsModel.Rows), not a separate screen.
 				m.current = screenSettings
 				m.stabilizerSettings = m.stabilizerSettings.ClearConfirm()
@@ -539,18 +551,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenStabilizerVersionApply {
-				// Done (success or failure) - back to the Update screen,
-				// which reached this flow (see the versions.aileron
-				// special-casing above) - not Settings, unlike the in-situ
+				// Done, with success or failure. Go back to the Update
+				// screen, which opened this flow (see the special case for
+				// versions.aileron above). Do not go to Settings, unlike the
 				// settings flow above.
 				m.current = screenUpdateVersions
 				m.stabilizerVersion.Pipeline = pipeline.Model{}
 				return m, nil
 			}
 			if m.current == screenStabilizerVersionConfirm {
-				// Cancel back to Update - the version came from a picker (see
-				// versions.aileron special-casing above), so there's nothing
-				// to retype.
+				// Cancel back to Update. The version came from a picker (see
+				// the special case for versions.aileron above), so there is
+				// nothing to type again.
 				m.current = screenUpdateVersions
 				m.stabilizerVersion = m.stabilizerVersion.ClearConfirm()
 				return m, nil
@@ -572,10 +584,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenPasswordChange && m.password.ConfirmFocus {
-				// Step back to the new-password field instead of the generic
-				// reset below, so a mismatch caught at confirm can be fixed
-				// without abandoning the flow. Confirm value is cleared since
-				// it was only validated against the new field at the time.
+				// Step back to the new-password field, not to the general
+				// reset below. Thus a mismatch found at confirm can be fixed
+				// without leaving the flow. Clear the confirm value, because
+				// it was validated only against the earlier new-password
+				// value.
 				m.password.ConfirmInput.SetValue("")
 				m.password.ConfirmInput.Blur()
 				m.password.NewInput.CursorEnd()
@@ -585,15 +598,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if m.current == screenInstallConfirm {
-				// Cancel back to wherever Apply was pressed from (Settings or
-				// Update - see installConfirmOrigin), not out to the main menu.
+				// Cancel back to the screen where the operator pressed Apply
+				// (Settings or Update, see installConfirmOrigin), not out to
+				// the main menu.
 				m.current = m.installConfirmOrigin
 				m.install = m.install.Reset()
 				return m, nil
 			}
 			if m.current == screenUpdateConfirm {
-				// Cancel back into the Update screen, not out to the main
-				// menu - same reasoning as screenInstallConfirm above.
+				// Cancel back to the Update screen, not out to the main
+				// menu, for the same reason as screenInstallConfirm above.
 				m.current = screenUpdateVersions
 				m.update = m.update.ClearConfirm()
 				return m, nil
@@ -616,9 +630,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.hostnameChangeForUpdate = false
 			m.stabilizerAdopt = m.stabilizerAdopt.Reset()
 			stabilizer.ClearPendingSecrets()
-			// stabilizerSettingsState is NOT cleared here - it's cached live
-			// cluster data for Settings display, same as
-			// cachedStabilizerDetected/cachedAileronVersions, not per-flow transient.
+			// Do not clear stabilizerSettingsState here. It is cached live
+			// cluster data for the Settings display, like
+			// cachedStabilizerDetected and cachedAileronVersions. It is not
+			// temporary state of one flow.
 			m.stabilizerSettings = m.stabilizerSettings.Reset()
 			m.stabilizerVersion = m.stabilizerVersion.Reset()
 			m.osUpdate.Pipeline = pipeline.Model{}
@@ -626,8 +641,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(fetchServiceStatusesCmd(m.cfg), fetchHostStatsCmd(m.cfg, m.prevCPUSample))
 
 		case tea.KeyUp:
-			// Falls through (no return) when Editing and not Picking, so the
-			// arrow key still reaches Input via the forwarding block below.
+			// When Editing is true and Picking is false, the code continues
+			// (no return), so the arrow key still gets to Input through the
+			// forwarding block below.
 			if m.current == screenSettings && (m.settings.Picking || !m.settings.Editing) {
 				m.settings = m.settings.Up(m.cfg, m.cachedStabilizerDetected, m.settingsVisibleRows())
 				return m, nil
@@ -646,7 +662,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case tea.KeyDown:
-			// Same fall-through note as tea.KeyUp above.
+			// The same note about continuing applies as for tea.KeyUp above.
 			if m.current == screenSettings && (m.settings.Picking || !m.settings.Editing) {
 				m.settings = m.settings.Down(m.cfg, m.cachedStabilizerDetected, m.settingsVisibleRows())
 				return m, nil
@@ -665,9 +681,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case tea.KeyLeft, tea.KeyRight:
-			// ←/→ switch the Update screen between its "This machine" and
-			// "Cluster" columns. Other screens don't use them, so they fall
-			// through untouched (e.g. into a focused text input).
+			// ← and → move between the "This machine" and "Cluster" columns
+			// of the Update screen. Other screens do not use them, so the
+			// keys continue with no change, for example into a focused text
+			// input.
 			if m.current == screenUpdateVersions {
 				if msg.Type == tea.KeyLeft {
 					m.update = m.update.Left(m.updateVisibleRows())
@@ -679,8 +696,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case tea.KeyEnter:
 			if m.current == screenMenu {
-				// Typed input always wins over the ↑/↓ cursor when non-empty -
-				// see showCursor in screens.MenuModel.ViewHome.
+				// If typed input is not empty, it always wins over the ↑/↓
+				// cursor. See showCursor in screens.MenuModel.ViewHome.
 				typed := m.menu.Input
 				if typed == "" {
 					typed = screens.MenuOrder[m.menu.Cursor]
@@ -694,10 +711,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					case "configure":
 						if !m.cfg.System.HostnameDeclared && hostname.HostnameIsDefault() && !hostnameLocked() {
-							// Not yet declared, still default, and install
-							// hasn't locked it (hostnameLocked, hostname.go) -
-							// force it before Settings, checked before the
-							// password check below (see initialModel's ordering).
+							// The hostname is not set, is still the default,
+							// and the install did not lock it
+							// (hostnameLocked in hostname.go). Force it
+							// before Settings. This check comes before the
+							// password check below (see the order in
+							// initialModel).
 							m.current = screenHostnameChange
 							m.hostname.Error = ""
 							m.hostnameChangeForUpdate = false
@@ -706,17 +725,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 						if m.cfg.System.PasswordChanged && m.cfg.System.RootLocked {
 							m.current = screenSettings
-							// Land on the first real field row - Apply lives in
+							// Start on the first real field row. Apply is in
 							// its own fixed footer below the table (see
-							// SettingsModel.ScrollCursor), not the row list top.
+							// SettingsModel.ScrollCursor), not at the top of
+							// the row list.
 							m.settings = m.settings.Reset()
 							m.settingsError = ""
 							return m, nil
 						}
-						// Not yet confirmed changed from the default, or root
-						// is still unlocked on a node from an older image -
-						// verify (and force a change if still default, then
-						// lock root) before Settings.
+						// The password is not confirmed as changed from the
+						// default, or root is still unlocked on a node from
+						// an older image. Check it before Settings. If the
+						// password is still the default, force a change,
+						// then lock root.
 						m.current = screenPasswordCheck
 						m.password.Error = ""
 						return m, checkPasswordChangedCmd()
@@ -728,23 +749,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, tea.Quit
 					case "update":
 						if !m.cfg.System.HostnameDeclared && hostname.HostnameIsDefault() && !hostnameLocked() {
-							// "update" can also reach the install pipeline
-							// (Apply upgrades re-runs installSteps) without
-							// visiting "configure" - same force-before-install
-							// reasoning as "configure" above, but resumes here
-							// instead of Settings once declared (see
-							// hostnameChangeForUpdate).
+							// "update" can also start the install pipeline
+							// (Apply upgrades runs installSteps again)
+							// without a visit to "configure". The reason to
+							// force the hostname before the install is the
+							// same as for "configure" above. But after the
+							// hostname is set, the flow continues here and
+							// not in Settings (see hostnameChangeForUpdate).
 							m.current = screenHostnameChange
 							m.hostname.Error = ""
 							m.hostnameChangeForUpdate = true
 							m.hostname.Input.Focus()
 							return m, nil
 						}
-						// Lands on screenUpdateVersions, not straight into the
-						// ruddervirt-setup check: that's just the first row
-						// there alongside the component versions moved out of
-						// Settings, so every upgrade happens from one place
-						// (see screens.UpdateRows).
+						// Open screenUpdateVersions, not the
+						// ruddervirt-setup check directly. That check is
+						// only the first row there, next to the component
+						// versions that are not in Settings. Thus all
+						// upgrades happen from one place (see
+						// screens.UpdateRows).
 						m.current = screenUpdateVersions
 						m.update = m.update.Reset()
 						m.settingsSaving = false
@@ -768,9 +791,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.update.ConfirmError = `Type "yes" to proceed, or Esc to cancel.`
 			} else if m.current == screenOSUpdateConfirm {
-				// Enter proceeds anyway past the auto-update notice (see
-				// IsOSUpdate above) - no "yes" gate needed, just launches the
-				// same pipeline the no-notice path would have.
+				// Enter continues past the auto-update notice (see
+				// IsOSUpdate above). No "yes" check is necessary. It starts
+				// the same pipeline as the path with no notice.
 				m.current = screenOSUpdate
 				pl, cmd := pipeline.New(osupdate.OSUpdateSteps, m.cfg)
 				m.osUpdate.Pipeline = pl
@@ -778,8 +801,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.current == screenPowerOptions {
 				switch screens.PowerOrder[m.power.Cursor] {
 				case "Disconnect":
-					// Same as the old bare "logout" menu entry - just ends this
-					// TUI session, nothing to confirm.
+					// This is the same as the old "logout" menu item. It
+					// only ends this TUI session, and there is nothing to
+					// confirm.
 					return m, tea.Quit
 				case "Reboot":
 					m.powerConfirmOrigin = screenPowerOptions
@@ -844,15 +868,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				rows := m.settings.Rows(m.cfg, m.cachedStabilizerDetected)
 				if m.settings.Cursor == len(rows) {
-					// Apply - the fixed footer below the table, one cursor
-					// position past the last real row (see
+					// Apply is the fixed footer below the table, one cursor
+					// position after the last real row (see
 					// SettingsModel.ScrollCursor).
 					//
-					// Defense-in-depth: "configure" already forces
-					// screenHostnameChange before Settings is reachable, but
-					// guard the install trigger too in case Settings was
-					// reached another way - install must never proceed
-					// without a declared hostname (hostnameLocked, hostname.go).
+					// This is a second check. "configure" already forces
+					// screenHostnameChange before Settings opens. But also
+					// check the install trigger, in case Settings opened in
+					// another way. The install must never start without a
+					// set hostname (hostnameLocked in hostname.go).
 					if !m.cfg.System.HostnameDeclared && hostname.HostnameIsDefault() && !hostnameLocked() {
 						m.current = screenHostnameChange
 						m.hostname.Error = ""
@@ -871,26 +895,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				row := rows[m.settings.Cursor]
 				if row.IsStabilizerAction {
-					// Check aileron is actually installed and running first -
-					// adopting against one that's missing/unhealthy would
-					// re-stamp ownership of resources that aren't really
-					// there. Only then move to the coordination warning (needs
-					// selfhosted@ruddervirt.com to provide secrets first).
+					// First make sure that aileron is installed and running.
+					// An adoption with an aileron that is missing or
+					// unhealthy changes the ownership of resources that do
+					// not really exist. Only then go to the coordination
+					// warning (selfhosted@ruddervirt.com must give the
+					// secrets first).
 					m.current = screenStabilizerAileronCheck
 					m.settingsError = ""
 					m.stabilizerAdopt.Error = ""
 					return m, checkAileronReadyCmd(kubectlBinPath)
 				}
 				if row.StabilizerDef != nil {
-					// Live-cluster-backed row, not config.Config-backed -
-					// handled separately from field.Get/set below, but reuses
-					// the same settings.Picking/Editing/Input/PickOptions
-					// fields every config.Config-backed row uses, so it's an
-					// ordinary in-situ row. Picking's confirm is handled
-					// earlier (the `if m.settings.Picking` branch above always
-					// returns); only Editing's confirm needs handling here,
-					// since it falls through this same row-dispatch on its
-					// second Enter press.
+					// This row comes from the live cluster, not from
+					// config.Config. It is handled separately from field.Get
+					// and field.Set below. But it uses the same
+					// settings.Picking, Editing, Input, and PickOptions
+					// fields as each row from config.Config, so it is a
+					// usual row in the table.
+					//
+					// The confirm of Picking is handled earlier (the `if
+					// m.settings.Picking` branch above always returns). Only
+					// the confirm of Editing needs handling here, because
+					// the second Enter press of an edit comes through this
+					// same row dispatch.
 					def := *row.StabilizerDef
 					state := m.stabilizerSettingsState
 					if m.settings.Editing {
@@ -957,8 +985,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if row.IsToggle {
-					// Its position never moves when toggling, since expanding
-					// only inserts rows after it - cursor stays put.
+					// The position of this row never changes when it opens
+					// or closes, because an open toggle only adds rows after
+					// it. The cursor does not move.
 					m.settings.ShowAdvanced = !m.settings.ShowAdvanced
 					return m, nil
 				}
@@ -973,7 +1002,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if field.Options != nil {
 					options := field.Options(&m.cfg, versions)
 					if len(options) == 0 {
-						return m, nil // nothing to pick yet - e.g. still fetching, or none detected
+						return m, nil // Nothing to select yet: still fetching, or nothing found.
 					}
 					m.settings.PickOptions = options
 					m.settings.PickCursor = 0
@@ -1044,14 +1073,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, saveSettingCmd(m.cfg)
 				}
 				if m.update.Cursor == len(rows) {
-					// Apply upgrades - the fixed footer below the table, one
-					// cursor position past the last real row (see
-					// screens.UpdateModel.ScrollCursor). Same install pipeline
-					// Settings' Apply uses.
+					// Apply upgrades is the fixed footer below the table,
+					// one cursor position after the last real row (see
+					// screens.UpdateModel.ScrollCursor). It uses the same
+					// install pipeline as the Apply of Settings.
 					//
-					// Defense-in-depth: same guard as Settings' Apply above -
-					// "update" already forces screenHostnameChange first, but
-					// this is the actual install trigger, guarded here too.
+					// This is a second check, the same as for the Apply of
+					// Settings above. "update" already forces
+					// screenHostnameChange first, but this is the real
+					// install trigger, so check here too.
 					if !m.cfg.System.HostnameDeclared && hostname.HostnameIsDefault() && !hostnameLocked() {
 						m.current = screenHostnameChange
 						m.hostname.Error = ""
@@ -1076,17 +1106,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, checkForUpdateCmd()
 				}
 				if row.IsOSUpdate {
-					// No separate check/confirm step: applies `rpm-ostree
-					// upgrade --bypass-driver` directly (osupdate.OSUpdateSteps,
-					// os_update.go). Unlike a k3s/kubevirt/etc. version bump
-					// this can't move to something unexpected - rpm-ostree
-					// only moves to the latest deployment on the configured
-					// stream, and doesn't take effect until reboot - so
-					// there's nothing meaningful to confirm. Except when
-					// automatic OS package updates are already on
-					// (cfg.System.AutoUpdate): Zincati's already doing this in
-					// the background, so a heads-up notice (screenOSUpdateConfirm)
-					// comes first instead - see screens.OSUpdateModel.ViewAutoUpdateNotice.
+					// There is no separate check or confirm step. This
+					// applies `rpm-ostree upgrade --bypass-driver` directly
+					// (osupdate.OSUpdateSteps, os_update.go). A k3s or
+					// KubeVirt version change can move to an unexpected
+					// version, but this cannot. rpm-ostree only moves to the
+					// latest deployment on the configured stream, and the
+					// change starts only after a reboot. Thus there is
+					// nothing useful to confirm.
+					//
+					// The exception is when automatic OS package updates are
+					// already on (cfg.System.AutoUpdate). Zincati already
+					// does this in the background, so a notice
+					// (screenOSUpdateConfirm) shows first. See
+					// screens.OSUpdateModel.ViewAutoUpdateNotice.
 					if m.cfg.System.AutoUpdate {
 						m.current = screenOSUpdateConfirm
 						return m, nil
@@ -1099,14 +1132,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				field := row.Field
 				versions := m.versionCache()
 				if field.Key == "versions.aileron" && versions.StabilizerDetected {
-					// Once stabilizer manages Aileron, "Aileron version" means
-					// the stabilizer chart's own spec.version (Aileron ships as
-					// its subchart, pinned in lockstep with aileron's release
-					// tags - see stabilizerVersionPickerOptions). Same
-					// fetch-and-pick shape as other component-version rows,
-					// just validated through the guarded flow
-					// (stabilizer_upgrade.go) instead of a plain field.Set, no
-					// longer a hard uneditable lock.
+					// After stabilizer manages Aileron, "Aileron version"
+					// means the spec.version of the stabilizer chart.
+					// Aileron is a subchart of it, with the same version as
+					// the Aileron release tags (see
+					// stabilizer.StabilizerVersionPickerOptions). The fetch
+					// and the picker work like the other component-version
+					// rows. The difference is that the guarded flow
+					// (internal/stabilizer/upgrade.go) validates the value,
+					// not a plain field.Set. The row is no longer locked.
 					if m.stabilizerSettingsState == nil {
 						m.settingsError = "still loading stabilizer state - try again in a moment"
 						return m, nil
@@ -1114,7 +1148,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					options := stabilizer.StabilizerVersionPickerOptions(m.cachedAileronVersions, m.stabilizerSettingsState.DeclaredVersion)
 					if len(options) == 0 {
 						m.settingsError = "no eligible releases fetched yet - try again in a moment"
-						return m, nil // nothing to pick yet - e.g. still fetching
+						return m, nil // Nothing to select yet, for example still fetching.
 					}
 					m.update.PickOptions = options
 					m.update.PickCursor = 0
@@ -1129,12 +1163,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 				}
-				// Every updateScreen field is picker-only (all four
-				// component-version fields set options), so this always has
+				// Each updateScreen field uses only a picker (each
+				// component-version field sets options), so there is always
 				// something to open.
 				options := field.Options(&m.cfg, versions)
 				if len(options) == 0 {
-					return m, nil // nothing to pick yet - e.g. still fetching, or none detected
+					return m, nil // Nothing to select yet: still fetching, or nothing found.
 				}
 				m.update.PickOptions = options
 				m.update.PickCursor = 0
@@ -1172,8 +1206,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.cfg.Stabilizer.Zone = zone
 				m.stabilizerAdopt.ZoneInput.Blur()
-				// NATS URL is fixed (defaultStabilizerNatsURL) and the NATS
-				// username is always the zone name, so neither gets its own
+				// The NATS URL is fixed
+				// (stabilizer.DefaultStabilizerNatsURL), and the NATS user
+				// name is always the zone name. Thus neither has its own
 				// input screen.
 				m.current = screenStabilizerNatsPassword
 				m.stabilizerAdopt.NatsPasswordInput.SetValue("")
@@ -1202,7 +1237,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, resolveNebulaConfigCmd(pathOrURL)
 			} else if m.current == screenStabilizerConfirm {
 				if strings.EqualFold(strings.TrimSpace(m.stabilizerAdopt.ConfirmInput.Value()), "yes") {
-					// NATS URL/username are fixed - see screenStabilizerZone above.
+					// The NATS URL and user name are fixed. See
+					// screenStabilizerZone above.
 					m.cfg.Stabilizer.NatsURL = stabilizer.DefaultStabilizerNatsURL
 					natsUser := m.cfg.Stabilizer.Zone
 					natsPassword := m.stabilizerAdopt.NatsPasswordInput.Value()
@@ -1260,12 +1296,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case tea.KeyRunes:
-			// "press r to reboot" shortcut off a successful OS Packages
-			// update (see screens.OSUpdateModel.View's done copy) - reuses
-			// the power-options reboot confirm+apply flow instead of a
-			// separate one, so there's exactly one reboot implementation
-			// (see powerConfirmOrigin's doc comment for the Esc-back
-			// wrinkle that comes with reusing it from here).
+			// This is the "press r to reboot" shortcut after a successful OS
+			// Packages update (see the done text of
+			// screens.OSUpdateModel.View). It uses the confirm and apply
+			// flow of the power options for the reboot, and not a separate
+			// flow. Thus there is exactly one reboot implementation. See the
+			// doc comment of powerConfirmOrigin for the Esc-back detail that
+			// comes with this.
 			if m.current == screenOSUpdate && m.osUpdate.Pipeline.Done && strings.EqualFold(msg.String(), "r") {
 				m.powerConfirmOrigin = screenOSUpdate
 				m.current = screenPowerConfirm
@@ -1358,10 +1395,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// runningPipeline returns the current screen's step pipeline if it has a
-// step in flight, nil otherwise - the one place that knows which screen
-// owns which pipeline, for the Esc-to-abort and Ctrl+C handling above.
-// Returns a pointer into m so callers can update the pipeline in place.
+// runningPipeline returns the step pipeline of the current screen if a step
+// is running, and nil if not. It is the one place that knows which screen
+// owns which pipeline, for the Esc abort and the Ctrl+C handling above. It
+// returns a pointer into m, so callers can update the pipeline in place.
 func (m *model) runningPipeline() *pipeline.Model {
 	var p *pipeline.Model
 	switch m.current {

@@ -43,10 +43,11 @@ func TestUpdateModelViewConfirm(t *testing.T) {
 	}
 }
 
-// TestUpdateModelPipelineWiringAdvancesToDone/StopsOnFailure mirror
-// TestInstallModelPipelineWiringAdvancesToDone/StopsOnFailure - see
-// install_test.go's installStep/drainPipeline helpers (reused here) for why
-// these use synthetic steps rather than the real selfupdate.UpdateSteps.
+// TestUpdateModelPipelineWiringAdvancesToDone and StopsOnFailure are the
+// same as TestInstallModelPipelineWiringAdvancesToDone and StopsOnFailure.
+// See the installStep and drainPipeline helpers in install_test.go (used
+// here too) for why these use test steps and not the real
+// selfupdate.UpdateSteps.
 func TestUpdateModelPipelineWiringAdvancesToDone(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", nil), installStep("second", nil)}
 	cfg := config.Config{}
@@ -185,11 +186,11 @@ func TestUpdateRows(t *testing.T) {
 	}
 }
 
-// TestUpdateRowsGroupsLocalBeforeCluster confirms UpdateRows puts every
-// this-machine row (ruddervirt-setup, OS, k3s) ahead of every cluster-scoped
-// one, that the cluster group is exactly config.ClusterScopedVersionFields,
-// and that each group is contiguous - UpdateColumns and the column
-// navigation both rely on it.
+// TestUpdateRowsGroupsLocalBeforeCluster makes sure that UpdateRows puts
+// each row of this machine (ruddervirt-setup, OS, k3s) before each
+// cluster-scoped row. It also makes sure that the cluster group is exactly
+// config.ClusterScopedVersionFields, and that each group is one continuous
+// block. UpdateColumns and the column navigation both need this.
 func TestUpdateRowsGroupsLocalBeforeCluster(t *testing.T) {
 	rows := UpdateRows()
 	var local, cluster []string
@@ -223,9 +224,10 @@ func TestUpdateRowsGroupsLocalBeforeCluster(t *testing.T) {
 	}
 }
 
-// TestUpdateModelViewVersionsSectionHeadings confirms the two columns
-// render side by side - both headings on one line, "This machine" left of
-// "Cluster" - with k3s in the left column and kube-ovn in the right.
+// TestUpdateModelViewVersionsSectionHeadings makes sure that the two columns
+// render next to each other: both headings on one line, with "This machine"
+// to the left of "Cluster", k3s in the left column, and kube-ovn in the
+// right column.
 func TestUpdateModelViewVersionsSectionHeadings(t *testing.T) {
 	out := UpdateModel{}.ViewVersions(UpdateViewParams{
 		Cfg:         config.DefaultConfig(),
@@ -260,8 +262,8 @@ func TestUpdateModelViewVersionsSectionHeadings(t *testing.T) {
 	}
 }
 
-// stripANSI drops SGR escape sequences so a rendered line's visible column
-// can be measured.
+// stripANSI removes SGR escape sequences, so the test can measure the
+// visible column of a rendered line.
 func stripANSI(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -278,9 +280,9 @@ func stripANSI(s string) string {
 	return b.String()
 }
 
-// TestUpdateModelColumnNavigation: ↑/↓ stay within a column, ↓ off the
-// bottom of either column lands on Apply and ↑ returns to where it came
-// from, and ←/→ cross columns at the same offset (clamped).
+// TestUpdateModelColumnNavigation: ↑ and ↓ stay in a column. ↓ past the
+// bottom of either column goes to Apply, and ↑ goes back to the start row. ←
+// and → go to the other column at the same position, limited to its length.
 func TestUpdateModelColumnNavigation(t *testing.T) {
 	local, cluster := UpdateColumns()
 	apply := len(UpdateRows())
@@ -296,7 +298,8 @@ func TestUpdateModelColumnNavigation(t *testing.T) {
 		t.Errorf("Up at top of cluster column: Cursor = %d, want it to stay at %d", m.Cursor, cluster[0])
 	}
 
-	// Walk down the cluster column: never crosses into local, ends on Apply.
+	// Go down the cluster column. It never goes into the local column, and
+	// it ends on Apply.
 	for i := 1; i < len(cluster); i++ {
 		m = m.Down(vis)
 		if m.Cursor != cluster[i] {
@@ -315,7 +318,8 @@ func TestUpdateModelColumnNavigation(t *testing.T) {
 		t.Errorf("Up from Apply: Cursor = %d, want back on cluster's last row %d", m.Cursor, cluster[len(cluster)-1])
 	}
 
-	// Left from deeper than local's length clamps to local's last row.
+	// Left from a position past the length of the local column stops at the
+	// last local row.
 	m = m.Left(vis)
 	if m.Cursor != local[len(local)-1] {
 		t.Errorf("Left from cluster's last row: Cursor = %d, want local's last row %d (clamped)", m.Cursor, local[len(local)-1])
@@ -329,8 +333,8 @@ func TestUpdateModelColumnNavigation(t *testing.T) {
 	}
 }
 
-// TestUpdateModelUpDown confirms Up/Down move Cursor (table) or PickCursor
-// (picker) clamped to their respective bounds, and re-clamp scroll.
+// TestUpdateModelUpDown makes sure that Up and Down move Cursor (table) or
+// PickCursor (picker) within their limits, and limit the scroll again.
 func TestUpdateModelUpDown(t *testing.T) {
 	t.Run("table cursor clamps at 0 and at Apply (len(UpdateRows()))", func(t *testing.T) {
 		m := UpdateModel{}
@@ -366,11 +370,10 @@ func TestUpdateModelUpDown(t *testing.T) {
 	})
 }
 
-// TestUpdateModelViewVersionsUpgradeIcon confirms ViewVersions marks the
-// self-update/OS rows with the "↑ available upgrade" icon exactly when
-// their corresponding SelfUpdateAvailable/OSUpdateAvailable param is true
-// (the equivalent full-dispatch smoke test is view_test.go's
-// TestUpdateScreenUpgradeIcon).
+// TestUpdateModelViewVersionsUpgradeIcon makes sure that ViewVersions puts
+// the "↑ available upgrade" icon on the self-update and OS rows exactly when
+// SelfUpdateAvailable or OSUpdateAvailable is true. The equivalent
+// full-dispatch smoke test is TestUpdateScreenUpgradeIcon in view_test.go.
 func TestUpdateModelViewVersionsUpgradeIcon(t *testing.T) {
 	m := UpdateModel{}
 	out := m.ViewVersions(UpdateViewParams{
@@ -381,9 +384,9 @@ func TestUpdateModelViewVersionsUpgradeIcon(t *testing.T) {
 		VisibleRows:         20,
 	})
 	lines := strings.Split(out, "\n")
-	// findRowLine returns a row's line only up to the end of its label:
-	// the Update screen renders its two columns side by side, so the rest
-	// of the line is a row from the other column, with its own "↑".
+	// findRowLine returns the line of a row only up to the end of its label.
+	// The Update screen renders its two columns next to each other, so the
+	// rest of the line is a row from the other column, with its own "↑".
 	findRowLine := func(label string) string {
 		for _, l := range lines {
 			if i := strings.Index(l, label); i >= 0 {

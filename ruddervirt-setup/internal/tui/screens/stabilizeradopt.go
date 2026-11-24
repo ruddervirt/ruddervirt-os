@@ -12,45 +12,44 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// StabilizerAdoptModel is the "Adopt to ruddervirt.com" wizard's sub-model
-// (screenStabilizerAileronCheck through screenStabilizerAdopt) - the
-// zone/NATS-password/Nebula-config input sequence, the plan/confirm step,
-// and the adopt pipeline itself (stabilizer.AdoptSteps). The third screen
-// group to wire in internal/tui/pipeline's generic step-runner: Pipeline
-// backs screenStabilizerAdopt exactly the way InstallModel.Pipeline backs
-// screenInstall, for stabilizer.AdoptSteps instead of installSteps.
+// StabilizerAdoptModel is the sub-model of the "Adopt to ruddervirt.com"
+// wizard (screenStabilizerAileronCheck to screenStabilizerAdopt). It holds
+// the inputs for the zone, the NATS password, and the Nebula configuration,
+// the plan and confirm step, and the adopt pipeline (stabilizer.AdoptSteps).
+// Pipeline runs screenStabilizerAdopt in the same way that
+// InstallModel.Pipeline runs screenInstall, but for stabilizer.AdoptSteps
+// and not installSteps.
 //
-// Deliberately holds NO Update method of its own (unlike
-// InstallModel/UpdateModel, which each forward to a single ConfirmInput):
-// this wizard has four separate input fields, each active on a different
-// screen (ZoneInput/NatsPasswordInput/NebulaInput/ConfirmInput), so app.go
-// forwards key presses to whichever one is active directly against this
-// struct's fields rather than through an ambiguous single Update method.
-// The sequential Enter-key dispatch between this wizard's own screens
-// (validate zone -> NATS password -> resolve Nebula config -> plan ->
-// confirm -> launch) is group-local logic, but per convention (Enter
-// dispatch is an app.go responsibility, same as SettingsModel/UpdateModel)
-// it stays there too, called directly against this struct's fields.
+// It has no Update method, on purpose. InstallModel and UpdateModel each
+// send keys to one ConfirmInput. This wizard has four input fields, each
+// active on a different screen (ZoneInput, NatsPasswordInput, NebulaInput,
+// ConfirmInput). Thus app.go sends key presses directly to the active field,
+// and not through one Update method that cannot know which field is active.
+// The Enter dispatch between the screens of this wizard (validate the zone,
+// then the NATS password, get the Nebula configuration, plan, confirm, and
+// start) is local to this group. But by convention, app.go owns the Enter
+// dispatch, like for SettingsModel and UpdateModel, so it stays there too.
 //
-// stabilizer.SetPendingSecrets(natsUser, natsPassword, nebulaConfig) is
-// called by app.go right before launching Pipeline via pipeline.New: the
-// secret values (NatsPasswordInput's value, NebulaContent) flow through
-// SetPendingSecrets, never stored elsewhere on this struct beyond their own
-// input fields, and never threaded through config.Config.
+// app.go calls stabilizer.SetPendingSecrets(natsUser, natsPassword,
+// nebulaConfig) immediately before it starts Pipeline with pipeline.New. The
+// secret values (the value of NatsPasswordInput, and NebulaContent) go
+// through SetPendingSecrets. This struct keeps them only in their input
+// fields, and they never go into config.Config.
 type StabilizerAdoptModel struct {
 	ZoneInput         textinput.Model
 	NatsPasswordInput textinput.Model
 	NebulaInput       textinput.Model
 	NebulaResolving   bool
-	// NebulaContent holds the fetched-and-validated Nebula config only
-	// until screenStabilizerConfirm launches Pipeline, at which point it's
-	// handed to stabilizer.SetPendingSecrets and cleared - never persisted
-	// to config.Config.
+	// NebulaContent holds the Nebula configuration after the fetch and the
+	// validation, only until screenStabilizerConfirm starts Pipeline. Then
+	// the code gives it to stabilizer.SetPendingSecrets and clears it. It is
+	// never saved in config.Config.
 	NebulaContent string
 	Error         string
 
-	// WillAdopt carries computeStabilizerPlanCmd's result
-	// (stabilizer_bridge.go) into screenStabilizerConfirm's plan summary.
+	// WillAdopt carries the result of computeStabilizerPlanCmd
+	// (stabilizer_bridge.go) into the plan summary of
+	// screenStabilizerConfirm.
 	WillAdopt    bool
 	ConfirmInput textinput.Model
 	ConfirmError string
@@ -58,14 +57,14 @@ type StabilizerAdoptModel struct {
 	Pipeline pipeline.Model
 }
 
-// ClearInputs blanks and blurs every input field (ZoneInput,
-// NatsPasswordInput, NebulaInput, ConfirmInput), plus the transient
-// NebulaResolving/NebulaContent/Error/ConfirmError state that goes with
-// them, leaving WillAdopt/Pipeline untouched. app.go calls it when Esc
-// cancels straight back to Settings from any of this wizard's
-// pre-execution screens (one-way, single-shot entries - see
-// isStabilizerWizardScreen's doc comment - so no "step back one field" to
-// support).
+// ClearInputs empties each input field (ZoneInput, NatsPasswordInput,
+// NebulaInput, ConfirmInput) and removes its focus. It also clears the
+// temporary state that goes with them (NebulaResolving, NebulaContent,
+// Error, ConfirmError). It does not change WillAdopt or Pipeline. app.go
+// calls it when Esc cancels directly back to Settings from a screen of this
+// wizard before the run. These screens go in one direction only (see the doc
+// comment of isStabilizerWizardScreen), so there is no "back one field" to
+// support.
 func (m StabilizerAdoptModel) ClearInputs() StabilizerAdoptModel {
 	m.ZoneInput.SetValue("")
 	m.ZoneInput.Blur()
@@ -82,10 +81,9 @@ func (m StabilizerAdoptModel) ClearInputs() StabilizerAdoptModel {
 	return m
 }
 
-// Reset clears every field back to its zero value, including WillAdopt and
-// Pipeline (both left untouched by ClearInputs above) - called by app.go's
-// generic cross-group Esc handler when abandoning a flow back to
-// screenMenu.
+// Reset sets each field back to its zero value, also WillAdopt and Pipeline,
+// which ClearInputs above does not change. The general Esc handler in app.go
+// calls it when it leaves a flow and goes back to screenMenu.
 func (m StabilizerAdoptModel) Reset() StabilizerAdoptModel {
 	m = m.ClearInputs()
 	m.WillAdopt = false
@@ -93,10 +91,10 @@ func (m StabilizerAdoptModel) Reset() StabilizerAdoptModel {
 	return m
 }
 
-// ViewAileronCheck renders screenStabilizerAileronCheck. Holds no state of
-// its own (the aileron-readiness check is a brief background step, same as
-// InstallModel.ViewPlanning); kept as a method so every screen in this
-// group renders from the same place.
+// ViewAileronCheck renders screenStabilizerAileronCheck. It has no state,
+// because the aileron readiness check is a short background step, like
+// InstallModel.ViewPlanning. It is a method so that all screens in this
+// group render from the same place.
 func (m StabilizerAdoptModel) ViewAileronCheck() string {
 	return "\nChecking that aileron is installed and running...\n"
 }
@@ -112,10 +110,11 @@ func (m StabilizerAdoptModel) ViewWarning() string {
 	return s
 }
 
-// ViewField renders screenStabilizerZone/NatsPassword/Nebula.
-// title/label/help are computed by the caller (stabilizerFieldScreenInfo,
-// which needs the package-main-only screen enum to pick between the
-// three); input is passed in too, for the same reason.
+// ViewField renders screenStabilizerZone, screenStabilizerNatsPassword, and
+// screenStabilizerNebula. The caller calculates title, label, and help
+// (stabilizerFieldScreenInfo), because it needs the screen enum of package
+// main to select one of the three. The caller gives input for the same
+// reason.
 func (m StabilizerAdoptModel) ViewField(title, label, help string, input textinput.Model) string {
 	s := "\n" + tui.TitleStyle.Render(title) + "\n\n"
 	s += help
@@ -129,15 +128,15 @@ func (m StabilizerAdoptModel) ViewField(title, label, help string, input textinp
 	return s
 }
 
-// ViewPlanning renders screenStabilizerPlanning. Holds no state of its own,
-// same as ViewAileronCheck above.
+// ViewPlanning renders screenStabilizerPlanning. It has no state, like
+// ViewAileronCheck above.
 func (m StabilizerAdoptModel) ViewPlanning() string {
 	return "\nComputing adoption plan...\n"
 }
 
 // ViewConfirm renders screenStabilizerConfirm. zone is
-// m.cfg.Stabilizer.Zone, passed in rather than the whole config.Config
-// since that's the only field this needs.
+// m.cfg.Stabilizer.Zone. It is a parameter and not the full config.Config,
+// because this is the only field that the function needs.
 func (m StabilizerAdoptModel) ViewConfirm(zone string) string {
 	s := "\n" + tui.TitleStyle.Render("Confirm Adoption to ruddervirt.com") + "\n\n"
 	s += fmt.Sprintf("Zone: %s\nNATS: %s\nNATS user: %s (= zone name)\n\n", zone, stabilizer.DefaultStabilizerNatsURL, zone)
@@ -160,8 +159,8 @@ func (m StabilizerAdoptModel) ViewConfirm(zone string) string {
 	return s
 }
 
-// ViewAdopt renders screenStabilizerAdopt - the running adopt pipeline
-// itself - via pipeline.Model.View.
+// ViewAdopt renders screenStabilizerAdopt, the running adopt pipeline, with
+// pipeline.Model.View.
 func (m StabilizerAdoptModel) ViewAdopt(visibleLines int) string {
 	return m.Pipeline.View(
 		"Adopting to ruddervirt.com...",

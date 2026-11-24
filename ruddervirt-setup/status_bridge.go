@@ -11,81 +11,84 @@ import (
 	"ruddervirt-setup/internal/status"
 )
 
-// kubectlBinPath mirrors the literal fetchServiceStatuses uses - kept as its
-// own constant since several package-main files (stabilizer TUI/CLI
-// screens, app.go) need it. internal/status and internal/k3s each keep
-// their own local copy, matching this codebase's convention of not sharing
-// a single kubectl-path constant across packages.
+// kubectlBinPath is the path that fetchServiceStatuses uses. It is its own
+// constant, because several files in package main need it (the stabilizer
+// TUI and CLI screens, app.go). internal/status and internal/k3s each have
+// their own local copy, because this codebase does not share one kubectl
+// path constant across packages.
 const kubectlBinPath = "/usr/local/bin/kubectl"
 
-// serviceStatusRefreshInterval is how often the home screen's "Services"
-// summary re-polls while it's on screen. Long enough that a full sweep of
-// checks (each up to status.StatusCheckTimeout) has finished well before
-// the next one fires, short enough that a state change shows up without
-// the operator having to navigate away and back.
+// serviceStatusRefreshInterval is how often the "Services" summary of the
+// home screen polls again while it shows. It is long enough that all checks
+// (each up to status.StatusCheckTimeout) finish before the next poll starts.
+// It is short enough that a state change shows without the operator leaving
+// the screen and coming back.
 const serviceStatusRefreshInterval = 15 * time.Second
 
-// serviceStatusTickMsg drives fetchServiceStatuses's periodic refresh -
-// see tickServiceStatusCmd.
+// serviceStatusTickMsg starts each refresh of fetchServiceStatuses. See
+// tickServiceStatusCmd.
 type serviceStatusTickMsg time.Time
 
-// tickServiceStatusCmd schedules the next periodic refresh. It self-repeats
-// via the serviceStatusTickMsg case in Update, which only re-fetches while
-// m.current == screenMenu, but always reschedules itself regardless of
-// screen so the ticking keeps running in the background rather than needing
-// to be restarted on every screen change.
+// tickServiceStatusCmd schedules the next refresh. It repeats itself through
+// the serviceStatusTickMsg case in Update. That case fetches again only
+// while m.current == screenMenu, but it always schedules the next tick, on
+// any screen. Thus the ticks continue in the background, and no screen
+// change needs to start them again.
 func tickServiceStatusCmd() tea.Cmd {
 	return tea.Tick(serviceStatusRefreshInterval, func(t time.Time) tea.Msg {
 		return serviceStatusTickMsg(t)
 	})
 }
 
-// serviceStatusRenderInterval drives a redraw-only tick, separate from
-// serviceStatusRefreshInterval's actual re-fetch. bubbletea only calls
-// View() on a processed message, and the menu screen otherwise only gets
-// the 15s refresh tick, which redraws right as each fetch completes.
-// Without this, "updated Xs ago" would repaint once near zero then sit
-// frozen for the rest of the cycle instead of counting up.
+// serviceStatusRenderInterval starts a tick that only draws the screen
+// again. It is separate from serviceStatusRefreshInterval, which fetches
+// again. bubbletea calls View() only after it handles a message, and the
+// menu screen otherwise gets only the 15-second refresh tick, which draws
+// when each fetch completes. Without this tick, "updated Xs ago" draws one
+// time near zero and then stays the same for the rest of the cycle. It does
+// not count up.
 const serviceStatusRenderInterval = 1 * time.Second
 
-// serviceStatusRenderTickMsg carries no data - its only job is to make
-// Update return a new tea.Cmd so bubbletea repaints, letting the "updated
-// Xs ago" hint's time.Since call re-evaluate against the current clock.
+// serviceStatusRenderTickMsg carries no data. It only makes Update return a
+// new tea.Cmd, so bubbletea draws again, and the time.Since call of the
+// "updated Xs ago" hint uses the current time.
 type serviceStatusRenderTickMsg time.Time
 
-// tickServiceStatusRenderCmd mirrors tickServiceStatusCmd's self-repeating
-// pattern - always reschedules regardless of screen, same reasoning as
-// there, so it doesn't need restarting on every screen change.
+// tickServiceStatusRenderCmd repeats itself like tickServiceStatusCmd. It
+// always schedules the next tick, on any screen, for the same reason, so no
+// screen change needs to start it again.
 func tickServiceStatusRenderCmd() tea.Cmd {
 	return tea.Tick(serviceStatusRenderInterval, func(t time.Time) tea.Msg {
 		return serviceStatusRenderTickMsg(t)
 	})
 }
 
-// serviceStatusMsg carries fetchServiceStatusesCmd's result back into
-// Update - same "runs as a tea.Cmd, never synchronously" reasoning as
-// k3sVersionsFetchedMsg.
+// serviceStatusMsg carries the result of fetchServiceStatusesCmd back into
+// Update. Like k3sVersionsFetchedMsg, the fetch runs as a tea.Cmd and never
+// synchronously.
 type serviceStatusMsg struct {
 	statuses []status.ServiceStatus
 }
 
-// fetchServiceStatuses/fetchServiceStatusesCmd adapt
-// internal/status.FetchServiceStatuses's config.Config-free signature to the
-// rest of package main - same wrapping pattern as k3s_bridge.go/kubevirt_bridge.go.
+// fetchServiceStatuses and fetchServiceStatusesCmd connect
+// internal/status.FetchServiceStatuses, which does not use config.Config, to
+// the rest of package main. k3s_bridge.go and kubevirt_bridge.go use the
+// same pattern.
 func fetchServiceStatuses(cfg config.Config) []status.ServiceStatus {
 	return status.FetchServiceStatuses(cfg.Storage.Engine, config.ConfigSaved, stabilizerChartPresent)
 }
 
-// fetchServiceStatusesCmd is best-effort, same spirit as
-// fetchK3sVersionsCmd/fetchAileronVersionsCmd - a slow or unreachable
-// cluster just leaves status rows showing "unknown" rather than blocking the TUI.
+// fetchServiceStatusesCmd does not fail on errors, like fetchK3sVersionsCmd
+// and fetchAileronVersionsCmd. A slow or unreachable cluster only makes the
+// status rows show "unknown", and does not block the TUI.
 //
-// Drops the storage row before it reaches the home screen -
-// fetchServiceStatuses still computes it (waitForServicesReadyStep needs the
-// real signal), but its "wait --for=condition=Ready pods --all" check isn't
-// reliable enough to show unprompted: it can report "not ready" even when
-// every pod is healthy (e.g. under timing pressure), with nothing the
-// operator can do about it from this screen anyway.
+// It removes the storage row before the home screen gets the list.
+// fetchServiceStatuses still calculates the row, because
+// waitForServicesReadyStep needs the real signal. But the "wait
+// --for=condition=Ready pods --all" check of that row is not reliable enough
+// to show without a request. It can report "not ready" when all pods are
+// healthy, for example under timing pressure, and the operator cannot do
+// anything about it from this screen.
 func fetchServiceStatusesCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		statuses := fetchServiceStatuses(cfg)
@@ -100,10 +103,10 @@ func fetchServiceStatusesCmd(cfg config.Config) tea.Cmd {
 	}
 }
 
-// hostStatsMsg carries fetchHostStatsCmd's result back into Update. sample
-// is the raw /proc/stat reading internal/status.FetchHostStats took while
-// computing stats.CPUPercent - stashed in the model (prevCPUSample) so the
-// next fetch has a baseline to diff against.
+// hostStatsMsg carries the result of fetchHostStatsCmd back into Update.
+// sample is the raw /proc/stat reading that internal/status.FetchHostStats
+// took to calculate stats.CPUPercent. The model keeps it (prevCPUSample), so
+// the next fetch has a base to compare with.
 type hostStatsMsg struct {
 	stats  status.HostStats
 	sample status.CPUSample
@@ -116,23 +119,24 @@ func fetchHostStatsCmd(cfg config.Config, prevSample status.CPUSample) tea.Cmd {
 	}
 }
 
-// clusterComponentVersionsMsg carries fetchClusterComponentVersionsCmd's
-// result back into Update - same "runs as a tea.Cmd, never synchronously"
-// reasoning as k3sVersionsFetchedMsg and stabilizerDetectedMsg.
+// clusterComponentVersionsMsg carries the result of
+// fetchClusterComponentVersionsCmd back into Update. Like
+// k3sVersionsFetchedMsg and stabilizerDetectedMsg, the fetch runs as a
+// tea.Cmd and never synchronously.
 type clusterComponentVersionsMsg struct {
 	versions map[string]string
 }
 
-// clusterComponentVersionsByFieldKey maps internal/status's probe result onto
-// config.SettingField keys, which is the form config.VersionCache carries and
-// every picker/display path looks a version up by.
+// clusterComponentVersionsByFieldKey maps the probe result of
+// internal/status to config.SettingField keys. config.VersionCache uses that
+// form, and each picker and display path finds a version by that key.
 //
-// The mapping lives here, in package main's wiring layer, on purpose:
-// internal/status knows how to ask the cluster and internal/config owns the
-// field keys, and neither needs to learn the other's vocabulary to do its own
-// job. Entries are omitted rather than set empty - an absent key means
-// "unknown" to clusterVersionFloor, while an empty string would still be a
-// value it has to special-case.
+// The mapping is here, in the wiring layer of package main, on purpose.
+// internal/status knows how to ask the cluster, and internal/config owns the
+// field keys. Neither needs to know the words of the other to do its own
+// work. The function leaves out an entry and does not set it to empty. For
+// clusterVersionFloor, a missing key means "unknown", but an empty string is
+// a value that it must handle as a special case.
 func clusterComponentVersionsByFieldKey(v status.ClusterComponentVersions) map[string]string {
 	out := map[string]string{}
 	for key, version := range map[string]string{
@@ -149,11 +153,11 @@ func clusterComponentVersionsByFieldKey(v status.ClusterComponentVersions) map[s
 	return out
 }
 
-// fetchClusterComponentVersionsCmd reads every cluster-wide component's
-// running version off the live cluster. Best-effort and fired from Init(),
-// same as detectStabilizerCmd: an unreachable API just leaves the map empty,
-// which every consumer already treats as "fall back to this node's
-// configured value".
+// fetchClusterComponentVersionsCmd reads the running version of each
+// cluster-wide component from the live cluster. It does not fail on errors,
+// and Init() starts it, like detectStabilizerCmd. If the API is not
+// reachable, the map stays empty. Each user of the map already treats an
+// empty map as "use the configured value of this node".
 func fetchClusterComponentVersionsCmd() tea.Cmd {
 	return func() tea.Msg {
 		return clusterComponentVersionsMsg{
@@ -162,22 +166,24 @@ func fetchClusterComponentVersionsCmd() tea.Cmd {
 	}
 }
 
-// clusterVersionsReconciledMsg closes the loop on reconcileClusterVersionsCmd
-// without carrying a result - see that function.
+// clusterVersionsReconciledMsg ends reconcileClusterVersionsCmd and carries
+// no result. See that function.
 type clusterVersionsReconciledMsg struct{}
 
-// reconcileClusterVersionsCmd persists cfg after config.ReconcileClusterVersions
-// raised a stale cluster-scoped version to what the cluster actually runs.
+// reconcileClusterVersionsCmd saves cfg after
+// config.ReconcileClusterVersions raised an old cluster-scoped version to
+// the version that the cluster runs.
 //
-// Deliberately not saveSettingCmd: that one's settingsSavedMsg sets or clears
-// the feedback line the Settings and Update screens share, and this save
-// happens in the background with nobody waiting on it - it must never wipe an
-// error the operator is reading, or raise one they have no way to explain.
+// It does not use saveSettingCmd, on purpose. The settingsSavedMsg of
+// saveSettingCmd sets or clears the feedback line that the Settings and
+// Update screens share. This save runs in the background, and nobody waits
+// for it. It must never remove an error that the operator reads, or show an
+// error that the operator cannot explain.
 //
-// The save error is dropped on purpose. The reconciliation already took effect
-// in memory, so this session applies the right versions either way, and the
-// next start probes the cluster and tries again. A read-only /etc would
-// otherwise produce a mystery error on every boot.
+// The save error is dropped on purpose. The merge is already in effect in
+// memory, so this session applies the correct versions in both cases, and
+// the next start probes the cluster and tries again. Without this, a
+// read-only /etc shows an unexplained error on each boot.
 func reconcileClusterVersionsCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		_ = config.SaveConfig(cfg, config.ConfigPath)

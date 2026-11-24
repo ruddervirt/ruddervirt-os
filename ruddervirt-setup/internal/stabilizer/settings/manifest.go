@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package settings implements `ruddervirt-setup settings` - a non-interactive
-// CLI subcommand (dispatched in main.go before the TUI ever starts) that
-// reads and changes stabilizer's configurable settings directly on the
-// HelmChart resource, without needing helm or kubectl expertise - plus the
-// shared parsing/validation logic the interactive TUI's "Stabilizer
-// Settings" screen (stabilizer_settings_tui.go) reuses.
+// Package settings implements `ruddervirt-setup settings`, a non-interactive
+// CLI subcommand that main.go runs before the TUI starts. It reads and
+// changes the configurable settings of stabilizer directly on the HelmChart
+// resource, so the operator does not need to know helm or kubectl. The
+// package also holds the parse and validation logic that the "Stabilizer
+// Settings" screen of the TUI (stabilizer_settings_tui.go) uses.
 package settings
 
 import (
@@ -16,24 +16,25 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// This file, cli.go, and validate.go implement the settings CLI/TUI shared
-// logic described in the package doc comment above.
+// This file, cli.go, and validate.go implement the shared CLI and TUI logic
+// that the package doc comment above describes.
 //
-// stabilizer-settings.yaml (go:embed'd below) is a vendored, hand-maintained
-// copy of the stabilizer repo's internal/settings/settings.yaml - the single
-// definition of every settable value, shared with stabilizer's own Go
-// handler and the cloud UI. It is NOT fetched at build time: ruddervirt/
-// stabilizer is a private repo (no anonymous GitHub API/release access), so
-// there is no way for an arbitrary `go build` here to pull it automatically.
-// Instead it's committed here and bumped by hand whenever the pinned
-// stabilizer version (versions.DefaultStabilizerVersion, internal/versions)
-// changes - the same "hand-maintained, go:embed'd from the package
-// directory" pattern default-versions.yaml itself already uses.
+// stabilizer-settings.yaml (embedded below) is a copy of
+// internal/settings/settings.yaml from the stabilizer repository.
+// Maintainers update the copy by hand. That file defines each value that a
+// user can set, and the Go handler of stabilizer and the cloud UI use the
+// same file. The build does not download it. ruddervirt/stabilizer is a
+// private repository (no anonymous access to the GitHub API or releases), so
+// a `go build` here cannot get it. Instead, the copy is in this repository.
+// Update it each time that the pinned stabilizer version
+// (versions.DefaultStabilizerVersion in internal/versions) changes.
+// default-versions.yaml uses the same pattern.
 //
-// DRIVE EVERYTHING FROM THIS FILE. Do not hardcode the setting list
-// elsewhere - there are 11 settings today and the set will grow; a
-// hardcoded list silently omits new ones and the writers (this tool, the
-// cloud UI, stabilizer's own Go handler) stop agreeing about what exists.
+// Use this file for all settings. Do not put the list of settings in code
+// anywhere else. There are 11 settings now, and there will be more. A list
+// in code does not get the new settings, and then the writers (this tool,
+// the cloud UI, and the Go handler of stabilizer) do not agree about which
+// settings exist.
 
 // ReleaseRestartWarning is the warning that the CLI and the TUI show before
 // a change that restarts the stabilizer release. Both use this one constant
@@ -46,8 +47,8 @@ const ReleaseRestartWarning = "This change restarts the full release: stabilizer
 //go:embed stabilizer-settings.yaml
 var stabilizerSettingsYAML []byte
 
-// StabilizerSettingType is one of the three value shapes a setting can have
-// - mirrors stabilizer's own settings.Type.
+// StabilizerSettingType is one of the three value shapes of a setting. It is
+// a copy of settings.Type of stabilizer.
 type StabilizerSettingType string
 
 const (
@@ -56,19 +57,18 @@ const (
 	StabilizerSettingQuantity StabilizerSettingType = "quantity"
 )
 
-// StabilizerSettingDef is one entry from stabilizer-settings.yaml - field
-// names and shapes mirror stabilizer's internal/settings.Setting exactly
-// (see that repo's internal/settings/settings.yaml header comment for the
-// authoritative field-by-field explanation, reproduced in short below).
+// StabilizerSettingDef is one entry from stabilizer-settings.yaml. The field
+// names and shapes are exact copies of internal/settings.Setting of
+// stabilizer. The header comment of internal/settings/settings.yaml in that
+// repository explains each field. A short version is below.
 //
-// Unlimited and Default are `any` deliberately, not typed to a single Go
-// type: Unlimited is an int (0) for int-typed settings, a string ("") for
-// quantity-typed ones, and absent (nil) for settings with no "no limit"
-// concept at all (the two watchdog timeouts) - after yaml.Unmarshal, a
-// present-but-zero-value YAML key still leaves this field non-nil, while a
-// genuinely absent key leaves it nil. That nil-vs-present distinction is
-// what callers need: "unlimited" is a deliberate choice a setting either
-// offers or doesn't, never "unset".
+// Unlimited and Default have the type `any` on purpose, not one Go type.
+// Unlimited is an int (0) for int settings, a string ("") for quantity
+// settings, and missing (nil) for settings that have no "no limit" value
+// (the two watchdog timeouts). After yaml.Unmarshal, a YAML key that exists
+// with a zero value still gives a field that is not nil. A key that is
+// missing gives nil. Callers need this difference. "unlimited" is a choice
+// that a setting offers or does not offer. It never means "not set".
 type StabilizerSettingDef struct {
 	Key       string                `yaml:"key"`
 	Path      string                `yaml:"path"`
@@ -83,9 +83,9 @@ type StabilizerSettingDef struct {
 	Detail    string                `yaml:"detail"`
 }
 
-// HasUnlimited reports whether d declares a value meaning "no limit" -
-// distinct from d.Unlimited simply being Go's zero value, per the doc
-// comment above.
+// HasUnlimited reports whether d declares a value that means "no limit".
+// This is different from d.Unlimited only being the zero value of Go. See
+// the doc comment above.
 func (d StabilizerSettingDef) HasUnlimited() bool {
 	return d.Unlimited != nil
 }
@@ -94,12 +94,12 @@ type stabilizerSettingsFile struct {
 	Settings []StabilizerSettingDef `yaml:"settings"`
 }
 
-// StabilizerSettingDefs and stabilizerSettingDefsByKey are populated once at
-// init() from the embedded YAML - same "compiled-in, parsed once at
-// startup, panic on malformed embedded data" role default-versions.go's own
-// init() plays: a parse failure here means the vendored file itself is
-// broken, a build-time bug that should fail loudly rather than leave the
-// settings command silently offering nothing.
+// init() fills StabilizerSettingDefs and stabilizerSettingDefsByKey one time
+// from the embedded YAML. The init() in default_versions.go has the same
+// role: the data is compiled in, parsed one time at startup, and causes a
+// panic if it is not valid. A parse failure here means that the copied file
+// is broken, which is a build bug. The program must fail immediately and not
+// offer an empty settings command.
 var (
 	StabilizerSettingDefs      []StabilizerSettingDef
 	stabilizerSettingDefsByKey map[string]StabilizerSettingDef
@@ -116,9 +116,10 @@ func init() {
 
 	byKey := make(map[string]StabilizerSettingDef, len(f.Settings))
 	for _, d := range f.Settings {
-		// Same sanity checks stabilizer's own settings.go init() applies -
-		// a vendored copy that fails these would silently disagree with
-		// what stabilizer/the cloud UI actually enforce.
+		// These are the same checks that the init() in settings.go of
+		// stabilizer applies. A copy that fails them does not agree with
+		// what stabilizer and the cloud UI enforce, and nothing shows the
+		// difference.
 		if d.Key == "" || d.Path == "" || d.Env == "" || d.Component == "" || d.Summary == "" {
 			panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q is missing a required field (key/path/env/component/summary)", d.Key))
 		}
@@ -143,25 +144,25 @@ func init() {
 	stabilizerSettingDefsByKey = byKey
 }
 
-// StabilizerSettingByKey looks up a setting by its wire key (e.g.
+// StabilizerSettingByKey finds a setting by its wire key (for example
 // "build_max_cpu").
 func StabilizerSettingByKey(key string) (StabilizerSettingDef, bool) {
 	d, ok := stabilizerSettingDefsByKey[key]
 	return d, ok
 }
 
-// pathSegments splits a dotted settings-manifest path ("aileron.buildLimits.maxCPU")
-// into its segments.
+// pathSegments splits a dotted path from the settings manifest
+// ("aileron.buildLimits.maxCPU") into its segments.
 func pathSegments(path string) []string {
 	return strings.Split(path, ".")
 }
 
-// GetByPath walks values (as decoded from spec.values JSON - nested objects
-// become map[string]any) along path's dotted segments and returns the leaf
-// value found there. ok is false if any segment along the way is absent or
-// not itself a map[string]any (i.e. the path doesn't exist in values at
-// all) - callers must treat that as "no declared value; the chart default
-// applies", never as an error.
+// GetByPath follows the dotted segments of path through values and returns
+// the leaf value at the end. values is decoded from the spec.values JSON, so
+// nested objects are map[string]any. ok is false if a segment is missing or
+// is not a map[string]any, which means that the path does not exist in
+// values. Callers must treat that as "no declared value, so the chart
+// default applies", never as an error.
 func GetByPath(values map[string]any, path string) (v any, ok bool) {
 	cur := any(values)
 	for _, seg := range pathSegments(path) {
@@ -178,11 +179,11 @@ func GetByPath(values map[string]any, path string) (v any, ok bool) {
 	return cur, true
 }
 
-// mergeInto deep-merges src over dst, recursing into nested maps so an
-// override doesn't discard its siblings - ports mergeInto (stabilizer's own
-// internal/handler/upgrade.go) verbatim. Used to combine spec.valuesContent
-// (base) with spec.values (wins) into one effective view; see
-// LoadStabilizerSettingsState (cli.go).
+// mergeInto merges src deeply over dst. It goes into nested maps, so an
+// override does not remove the keys next to it. It is an exact copy of
+// mergeInto in internal/handler/upgrade.go of stabilizer. It combines
+// spec.valuesContent (the base) with spec.values (which wins) into one
+// effective view. See LoadStabilizerSettingsState (cli.go).
 func mergeInto(dst, src map[string]any) {
 	for k, v := range src {
 		if sub, ok := v.(map[string]any); ok {
@@ -198,12 +199,11 @@ func mergeInto(dst, src map[string]any) {
 	}
 }
 
-// SetByPath writes value into dst at path's dotted segments, creating
-// intermediate map[string]any nodes as needed and merging into any that
-// already exist (so two settings sharing a path prefix, e.g.
-// aileron.buildLimits.maxCPU and aileron.buildLimits.maxMemory, both land
-// under the same nested aileron.buildLimits map instead of one clobbering
-// the other).
+// SetByPath writes value into dst at the dotted segments of path. It creates
+// the map[string]any nodes between as necessary, and merges into nodes that
+// already exist. Thus two settings with the same path prefix, for example
+// aileron.buildLimits.maxCPU and aileron.buildLimits.maxMemory, both go into
+// the same nested aileron.buildLimits map. One does not replace the other.
 func SetByPath(dst map[string]any, path string, value any) {
 	segs := pathSegments(path)
 	cur := dst

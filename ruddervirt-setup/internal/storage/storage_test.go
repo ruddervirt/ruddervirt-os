@@ -29,8 +29,8 @@ func TestPartitionSuffix(t *testing.T) {
 	}
 }
 
-// testMsg/testWrap/drainTestStrings stand in for package main's own
-// exec.StepMsg type/wrapper/drain helper.
+// testMsg, testWrap, and drainTestStrings replace the exec.StepMsg type, the
+// wrapper, and the drain helper of package main.
 type testMsg string
 
 func testWrap(line string) exec.StepMsg { return testMsg(line) }
@@ -49,8 +49,9 @@ func drainTestStrings(ch chan exec.StepMsg) []string {
 	}
 }
 
-// testWritePrivileged mirrors internal/config.WritePrivileged (temp file
-// plus a privileged mkdir -p/mv) so these tests see the same command shape.
+// testWritePrivileged copies the behavior of internal/config.WritePrivileged
+// (a temporary file, then a privileged mkdir -p and mv). Thus these tests
+// see the same command shape.
 func testWritePrivileged(path string, data []byte) error {
 	tmp, err := os.CreateTemp("", "ruddervirt-setup-storage-test-*")
 	if err != nil {
@@ -100,8 +101,8 @@ func TestPrepareLonghornDevice(t *testing.T) {
 	})
 
 	t.Run("unmounted with no filesystem type reported formats then mounts", func(t *testing.T) {
-		// blkid exiting 0 with empty output must still be treated as "no
-		// filesystem" - this is the exact shape of the real bug.
+		// If blkid exits with 0 and empty output, the result must still be
+		// "no file system". This is the exact shape of the real bug.
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			switch {
 			case exectest.CmdContains(name, args, "findmnt"):
@@ -210,9 +211,9 @@ func TestPrepareOpenEBSDevice(t *testing.T) {
 func TestPrepareStorageDevice(t *testing.T) {
 	t.Run("unknown engine errors", func(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
-			// AppliedStorageEngine() reads a real system path that won't
-			// exist in the sandbox, so nothing here should ever run for an
-			// unrecognized engine.
+			// AppliedStorageEngine() reads a real system path that does not
+			// exist in the sandbox. Thus nothing here must run for an
+			// unknown engine.
 			t.Errorf("unexpected command: %s %v", name, args)
 			return exectest.Outcome{}
 		}}
@@ -238,14 +239,14 @@ func TestPrepareStorageDevice(t *testing.T) {
 	})
 }
 
-// TestEngineProbesCoverEverySupportedEngine: EngineProbes is now the single
-// source of truth for both internal/k3s's post-apply readiness wait and
-// DetectClusterEngine's lookup, so a missing entry would make an engine
-// unappliable AND undetectable at once.
+// TestEngineProbesCoverEverySupportedEngine: EngineProbes is the only
+// definition for the readiness wait after apply in internal/k3s and for the
+// lookup in DetectClusterEngine. A missing entry makes an engine impossible
+// to apply and impossible to detect.
 func TestEngineProbesCoverEverySupportedEngine(t *testing.T) {
-	// Mirrors the storage.engine SettingField's Options (internal/config);
-	// internal/config can't be imported here without inverting this module's
-	// dependency direction, so the list is restated.
+	// This list is a copy of the Options of the storage.engine SettingField
+	// (internal/config). This package cannot import internal/config, because
+	// that reverses the dependency direction of this module.
 	for _, engine := range []string{"openebs", "longhorn", "rook-ceph"} {
 		probe, ok := EngineProbes[engine]
 		if !ok {

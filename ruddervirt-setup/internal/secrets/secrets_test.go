@@ -13,13 +13,13 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// testMsg is a stand-in exec.StepMsg value used only by these tests.
+// testMsg is a fake exec.StepMsg value for these tests only.
 type testMsg string
 
 func testWrap(line string) exec.StepMsg { return testMsg(line) }
 
-// drainTestStrings collects every testMsg sent to ch without blocking the
-// caller.
+// drainTestStrings collects each testMsg that is sent to ch. It does not
+// block the caller.
 func drainTestStrings(ch chan exec.StepMsg) []string {
 	var out []string
 	for {

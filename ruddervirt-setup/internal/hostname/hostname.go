@@ -11,20 +11,22 @@ import (
 	"ruddervirt-setup/internal/exec"
 )
 
-// defaultHostname mirrors the /etc/hostname Ignition bakes into every image
-// (see server.bu); if unchanged, the operator hasn't declared one.
+// defaultHostname is the /etc/hostname that Ignition writes into each image
+// (see server.bu). If the hostname is still this value, the operator did not
+// set one.
 const defaultHostname = "ruddervirt-os"
 
-// hostnamePath is where HostnameIsDefault reads from and SetHostname's
-// hostnamectl call writes to.
+// hostnamePath is the file that HostnameIsDefault reads and that the
+// hostnamectl call in SetHostname writes.
 const hostnamePath = "/etc/hostname"
 
-// hostnameLabelPattern matches a single DNS label (letters, digits, hyphens,
-// no leading/trailing hyphen) - the shape hostnamectl itself enforces.
+// hostnameLabelPattern matches one DNS label: letters, digits, and hyphens,
+// with no hyphen at the start or the end. hostnamectl enforces the same
+// shape.
 var hostnameLabelPattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
-// ParseHostname validates val as a hostname hostnamectl will actually
-// accept: a dot-separated sequence of DNS labels, 253 characters or fewer.
+// ParseHostname makes sure that hostnamectl accepts val. A valid hostname is
+// DNS labels separated by dots, with 253 characters or fewer.
 func ParseHostname(val string) (string, error) {
 	val = strings.TrimSpace(val)
 	if val == "" {
@@ -41,42 +43,48 @@ func ParseHostname(val string) (string, error) {
 	return val, nil
 }
 
-// HostnameIsDefault reports whether hostnamePath still holds defaultHostname,
-// i.e. whether the operator has declared one of their own. Reads the file
-// rather than os.Hostname(): under `make test-container` the container
-// runtime sets its own kernel hostname independent of /etc/hostname, so
-// os.Hostname() would never match and silently skip the forced flow. The
-// file needs no privilege to read (mode 0644, see server.bu).
+// HostnameIsDefault reports whether hostnamePath still holds
+// defaultHostname, which means that the operator did not set a hostname.
+//
+// It reads the file and does not call os.Hostname(). Under `make
+// test-container`, the container runtime sets its own kernel hostname, which
+// is not the value in /etc/hostname. os.Hostname() would never match, and
+// the forced hostname screen would not show. Any user can read the file
+// (mode 0644, see server.bu).
 func HostnameIsDefault() bool {
 	data, err := os.ReadFile(hostnamePath)
 	return err == nil && strings.TrimSpace(string(data)) == defaultHostname
 }
 
-// SetHostname sets the hostname to newHostname. Tries hostnamectl first (the
-// systemd-native way, updating both the kernel hostname and hostnamePath),
-// falling back to writing hostnamePath directly plus a best-effort classic
-// `hostname` command if hostnamectl fails - needed because e.g. `make
-// test-container` has no systemd as PID 1 for hostnamectl to reach. This
-// step is mandatory with no skip (see screenHostnameChange in app.go's
-// KeyCtrlS handler), so it must never dead-end the operator. ParseHostname
-// already validates the input, so a hostnamectl rejection isn't a case
-// worth distinguishing here.
+// SetHostname sets the hostname to newHostname.
+//
+// It tries hostnamectl first. hostnamectl is the systemd method, and it
+// updates the kernel hostname and hostnamePath. If hostnamectl fails,
+// SetHostname writes hostnamePath directly. Then it tries the classic
+// `hostname` command, and ignores a failure. The fallback is necessary
+// because some environments have no systemd as PID 1, for example `make
+// test-container`.
+//
+// The operator cannot skip this step (see screenHostnameChange in the
+// KeyCtrlS handler in app.go), so the step must always have a way to
+// succeed. ParseHostname already validated the input, so this function does
+// not treat a hostnamectl rejection as a separate case.
 func SetHostname(newHostname string) error {
 	if _, err := exec.RunPrivileged("/usr/bin/hostnamectl", "set-hostname", newHostname).CombinedOutput(); err == nil {
 		return nil
 	}
-	// Not writePrivileged: its rename() pattern fails with "Device or
-	// resource busy" on a bind-mounted /etc/hostname (docker/podman, like
-	// /etc/hosts and /etc/resolv.conf). tee writes in place instead, which
-	// works either way.
+	// Do not use writePrivileged here. Its rename() call fails with "Device
+	// or resource busy" when /etc/hostname is bind-mounted (docker or
+	// podman, as with /etc/hosts and /etc/resolv.conf). tee writes the file
+	// in place, which works in both cases.
 	cmd := exec.RunPrivileged("/usr/bin/tee", hostnamePath)
 	cmd.Stdin = strings.NewReader(newHostname + "\n")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
 	}
-	// Best-effort: HostnameIsDefault reads hostnamePath (already written
-	// above), not the live value, so a failure here (e.g. no CAP_SYS_ADMIN)
-	// isn't fatal.
+	// A failure here is not fatal. HostnameIsDefault reads hostnamePath,
+	// which the code above already wrote, and not the live value. For
+	// example, the command fails without CAP_SYS_ADMIN.
 	_, _ = exec.RunPrivileged("/usr/bin/hostname", newHostname).CombinedOutput()
 	return nil
 }

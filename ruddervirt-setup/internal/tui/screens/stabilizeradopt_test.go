@@ -134,7 +134,8 @@ func TestStabilizerAdoptModelClearInputsLeavesWillAdoptAndPipeline(t *testing.T)
 	if got.Error != "" {
 		t.Errorf("Error = %q, want cleared", got.Error)
 	}
-	// ClearInputs deliberately leaves these two alone - see its doc comment.
+	// ClearInputs does not change these two, on purpose. See its doc
+	// comment.
 	if !got.WillAdopt {
 		t.Error("WillAdopt = false, want left untouched (true)")
 	}
@@ -157,10 +158,11 @@ func TestStabilizerAdoptModelResetClearsWillAdoptAndPipelineToo(t *testing.T) {
 	}
 }
 
-// TestStabilizerAdoptModelPipelineWiringAdvancesToDone/StopsOnFailure mirror
-// TestInstallModelPipelineWiringAdvancesToDone/StopsOnFailure
-// (install_test.go) - see its installStep/drainPipeline doc comments for
-// why these use synthetic steps rather than the real stabilizer.AdoptSteps.
+// TestStabilizerAdoptModelPipelineWiringAdvancesToDone and StopsOnFailure
+// are the same as TestInstallModelPipelineWiringAdvancesToDone and
+// StopsOnFailure (install_test.go). See the doc comments of installStep and
+// drainPipeline there for why these use test steps and not the real
+// stabilizer.AdoptSteps.
 func TestStabilizerAdoptModelPipelineWiringAdvancesToDone(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", nil), installStep("second", nil)}
 	cfg := config.Config{}

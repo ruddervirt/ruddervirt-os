@@ -12,8 +12,9 @@ import (
 	"testing"
 )
 
-// fakeRunner is a local CommandRunner double - exectest.FakeRunner can't be
-// used here since that package imports this one (import cycle).
+// fakeRunner is a local fake CommandRunner. This file cannot use
+// exectest.FakeRunner, because that package imports this package (an import
+// cycle).
 type fakeRunner struct {
 	calls  []string
 	stream []string

@@ -11,29 +11,28 @@ import (
 	"ruddervirt-setup/internal/marker"
 )
 
-// storageMarkerPath records which storage engine has had the disk prepared
-// for it (see PrepareStorageDevice). Once it exists, Settings won't let the
-// operator switch engines, since that means reformatting a disk that may
-// already hold VM data.
+// storageMarkerPath records the storage engine that the disk is prepared for
+// (see PrepareStorageDevice). After the file exists, Settings does not let
+// the operator change the engine. A change formats a disk that can already
+// hold VM data.
 const storageMarkerPath = "/var/lib/ruddervirt/storage-engine.applied"
 
 const (
-	// longhornDataPath is where Longhorn stores replica data as ordinary
-	// files - unlike Ceph, it needs a mounted filesystem, not a raw device.
+	// longhornDataPath is where Longhorn keeps replica data as usual files.
+	// Longhorn needs a mounted file system, not a raw device like Ceph.
 	longhornDataPath  = "/var/lib/longhorn"
 	longhornMountUnit = "/etc/systemd/system/var-lib-longhorn.mount"
 
-	// OpenebsVGName/OpenebsThinPoolLV back the OpenEBS LVM LocalPV CSI
-	// driver's StorageClass (manifests/openebs/base/storage-class.yaml
-	// references this VG name). A thin pool, not plain/thick LVM, is what
-	// makes CSI snapshots practical at scale.
+	// OpenebsVGName and OpenebsThinPoolLV are the volume group and thin pool
+	// for the StorageClass of the OpenEBS LVM LocalPV CSI driver.
+	// manifests/openebs/base/storage-class.yaml uses this VG name. A thin
+	// pool, not plain (thick) LVM, makes CSI snapshots practical at scale.
 	//
-	// OpenebsThinPoolLV's name isn't arbitrary: the LVM-LocalPV driver only
-	// reuses an existing pool named exactly "<volgroup>_thinpool" - any
-	// other name makes it silently ignore this 95%-of-VG pool and
-	// thin-provision volumes into its own tiny auto-created one instead,
-	// which then runs out of space under real load, surfacing as ext4 I/O
-	// errors rather than an obvious provisioning failure.
+	// The name of OpenebsThinPoolLV must be exactly "<volgroup>_thinpool".
+	// The LVM-LocalPV driver uses an existing pool only with that name. With
+	// any other name, the driver ignores this pool, which has 95% of the VG,
+	// and makes its own very small pool. That pool fills up under real load.
+	// The result is ext4 I/O errors, not a clear provisioning failure.
 	OpenebsVGName     = "ruddervirt-vg"
 	OpenebsThinPoolLV = OpenebsVGName + "_thinpool"
 )
@@ -44,32 +43,32 @@ const (
 	blkidBin    = "/usr/sbin/blkid"
 	mkfsExt4Bin = "/usr/sbin/mkfs.ext4"
 	vgsBin      = "/usr/sbin/vgs"
-	// LvsBin is exported for status.go's openebsVGCapacity.
+	// LvsBin is exported for openebsVGCapacity in status.go.
 	LvsBin      = "/usr/sbin/lvs"
 	pvcreateBin = "/usr/sbin/pvcreate"
 	vgcreateBin = "/usr/sbin/vgcreate"
 	lvcreateBin = "/usr/sbin/lvcreate"
 )
 
-// bootDiskPartitionNumber is the boot disk's leftover partition (see
-// server.bu's storage.disks stanza: partition 4 is the 50GB root, partition
-// 5 is "the rest of the disk", left unformatted). Rook-Ceph auto-discovers
-// it as a raw block device; Longhorn and OpenEBS need it prepared, see
-// PrepareStorageDevice.
+// bootDiskPartitionNumber is the partition for the remaining space on the
+// boot disk. In the storage.disks section of server.bu, partition 4 is the
+// 100 GB root, and partition 5 is the rest of the disk, with no format.
+// Rook-Ceph finds it as a raw block device. Longhorn and OpenEBS need a
+// preparation step (see PrepareStorageDevice).
 const bootDiskPartitionNumber = "5"
 
-// rootDiskDevice finds the whole-disk device (e.g. /dev/vda, /dev/nvme0n1)
-// backing the running system, by resolving /sysroot's mount source (the
-// ostree real partition mount - reliable even under composefs/unified-core,
-// where "/" is an overlay rather than a plain bind mount) down to its
-// parent disk via lsblk.
+// rootDiskDevice finds the whole-disk device (for example /dev/vda or
+// /dev/nvme0n1) of the running system. It finds the mount source of
+// /sysroot, which is the real ostree partition mount. Then lsblk gives the
+// parent disk of that source. This works also under composefs and
+// unified-core, where "/" is an overlay and not a plain bind mount.
 //
-// /dev/disk/by-id/coreos-boot-disk (used at Ignition time in server.bu) is
-// a config-time-only alias that's never created as an actual symlink in the
-// running system, so it can't be read here. Deriving the disk from the live
-// mount table instead works regardless of by-id link availability, which
-// also varies by disk transport (e.g. virtio-blk disks have no serial for
-// udev to build one from).
+// /dev/disk/by-id/coreos-boot-disk (which server.bu uses at Ignition time)
+// is an alias that exists only at configuration time. The running system
+// never has it as a symlink, so this code cannot read it. The live mount
+// table works with or without by-id links. The by-id links also depend on
+// the disk type. For example, virtio-blk disks have no serial number for
+// udev to make a link from.
 func rootDiskDevice() (string, error) {
 	out, err := exec.RunPrivileged(findmntBin, "-n", "-o", "SOURCE", "/sysroot").Output()
 	if err != nil {
@@ -91,8 +90,8 @@ func rootDiskDevice() (string, error) {
 	return "/dev/" + pkname, nil
 }
 
-// storagePartitionPath resolves the device path for bootDiskPartitionNumber
-// on the disk the system actually booted from.
+// storagePartitionPath returns the device path of bootDiskPartitionNumber on
+// the disk that the system booted from.
 func storagePartitionPath() (string, error) {
 	disk, err := rootDiskDevice()
 	if err != nil {
@@ -101,9 +100,10 @@ func storagePartitionPath() (string, error) {
 	return disk + partitionSuffix(disk) + bootDiskPartitionNumber, nil
 }
 
-// partitionSuffix returns "p" if disk's device name ends in a digit (e.g.
-// nvme0n1, mmcblk0, to disambiguate the partition number from the disk
-// name's trailing digit), or "" otherwise (e.g. sda, vda).
+// partitionSuffix returns "p" if the device name of disk ends in a digit
+// (for example nvme0n1 or mmcblk0). The "p" separates the partition number
+// from the last digit of the disk name. For other names (for example sda or
+// vda), it returns "".
 func partitionSuffix(disk string) string {
 	base := filepath.Base(disk)
 	if base == "" {
@@ -116,57 +116,61 @@ func partitionSuffix(disk string) string {
 	return ""
 }
 
-// EngineProbe is how to recognize one storage engine on a live cluster: the
-// CSIDriver its operator registers - unique per engine, and the object that
-// actually provisions volumes, so its presence means the engine is really
-// installed rather than half-applied - plus the namespace its workloads run
-// in. Single source of truth for both: internal/k3s's applyStorageEngine
-// waits on these after applying an engine, and DetectClusterEngine below
-// reads them back.
+// EngineProbe tells how to find one storage engine on a live cluster. It has
+// two values. The first is the CSIDriver that the operator of the engine
+// registers. Each engine has a different CSIDriver, and that object
+// provisions the volumes, so if it exists, the engine is fully installed.
+// The second is the namespace that the workloads of the engine run in.
+//
+// These values are defined only here. applyStorageEngine in internal/k3s
+// waits for them after it applies an engine, and DetectClusterEngine below
+// reads them.
 type EngineProbe struct {
 	CSIDriver string
 	Namespace string
 }
 
-// EngineProbes covers exactly the engines the storage.engine SettingField
-// offers (see internal/config). Adding an engine there means adding it here
-// AND to EngineProbeOrder below.
+// EngineProbes has exactly the engines that the storage.engine SettingField
+// offers (see internal/config). If you add an engine there, add it here and
+// to EngineProbeOrder below.
 var EngineProbes = map[string]EngineProbe{
 	"openebs":   {CSIDriver: "local.csi.openebs.io", Namespace: "openebs"},
 	"longhorn":  {CSIDriver: "driver.longhorn.io", Namespace: "longhorn-system"},
 	"rook-ceph": {CSIDriver: "rook-ceph.rbd.csi.ceph.com", Namespace: "rook-ceph"},
 }
 
-// EngineProbeOrder fixes the order DetectClusterEngine probes engines in. Go
-// randomizes map iteration, so ranging over EngineProbes directly would make
-// a cluster that has more than one CSIDriver registered - mid-migration, or
-// one left behind by a half-removed engine - report a different engine run
-// to run, and with it a different accept/refuse decision for the same host.
+// EngineProbeOrder sets the order in which DetectClusterEngine looks for
+// engines. Go uses a random order for map iteration. A cluster can have more
+// than one CSIDriver, during a migration or after an engine was only partly
+// removed. With a random order, that cluster reports a different engine on
+// each run, and the same host gets a different accept or refuse decision.
 var EngineProbeOrder = []string{"openebs", "longhorn", "rook-ceph"}
 
-// MetalNodeLabel is the node label every storage engine's CSI *node* plugin
-// selects on: openebs via nodeSelector, longhorn via nodeSelector, rook-ceph
-// via nodeAffinity (see internal/manifests/manifests/*/base). A node without
-// it joins the cluster and runs workloads perfectly well but gets no CSI node
-// plugin, so it can never host VM storage - and nothing notices, because the
-// engine's pods are Ready everywhere else. k3s applies it from the
-// `node-label:` list in its config, but only at first registration.
+// MetalNodeLabel is the node label that the CSI node plugin of each storage
+// engine selects. openebs and longhorn use nodeSelector, and rook-ceph uses
+// nodeAffinity (see internal/manifests/manifests/*/base).
+//
+// A node without the label joins the cluster and runs workloads with no
+// problem. But it gets no CSI node plugin, so it can never hold VM storage.
+// Nothing shows the problem, because the pods of the engine are Ready on all
+// other nodes. k3s applies the label from the `node-label:` list in its
+// configuration, but only when the node registers for the first time.
 const (
 	MetalNodeLabelKey   = "ruddervirt"
 	MetalNodeLabelValue = "metal"
 )
 
-// DetectClusterEngine reports which storage engine is already installed on
-// the cluster, by looking for each engine's CSIDriver. ok is false when none
-// is found, which is the normal case while the first node is still
-// bootstrapping (the engine is applied a step later, by PrepareK3sStep) or
-// whenever kubectl can't reach a cluster at all - callers then fall back to
-// the configured engine, i.e. today's behaviour.
+// DetectClusterEngine reports the storage engine that is already installed
+// on the cluster. It looks for the CSIDriver of each engine. ok is false
+// when it finds none. This is usual while the first node is still in
+// bootstrap, because PrepareK3sStep applies the engine one step later. It is
+// also false when kubectl cannot connect to a cluster. In those cases,
+// callers use the configured engine, which is the earlier behavior.
 //
-// This exists for joining nodes: the engine is cluster-wide, but
-// PrepareStorageDevice formats THIS host's disk for it, and the two
-// disagreeing produces a disk that can't serve the cluster plus a readiness
-// wait that can never pass.
+// The function is for nodes that join a cluster. The engine applies to the
+// full cluster, but PrepareStorageDevice formats the disk of this host for
+// it. If the two are different, the disk cannot serve the cluster, and the
+// readiness wait can never pass.
 func DetectClusterEngine(kubectlBin string) (string, bool) {
 	for _, engine := range EngineProbeOrder {
 		if exec.RunPrivileged(kubectlBin, "get", "csidriver", EngineProbes[engine].CSIDriver).Run() == nil {
@@ -176,11 +180,11 @@ func DetectClusterEngine(kubectlBin string) (string, bool) {
 	return "", false
 }
 
-// NodeIsStorageCapable reports whether nodeName carries MetalNodeLabel, i.e.
-// whether any storage engine's CSI node plugin will ever schedule onto it.
-// ok is false when the node object can't be read at all - it hasn't
-// registered yet, or there's no reachable cluster - in which case callers
-// must not treat "not labelled" as a verdict.
+// NodeIsStorageCapable reports whether nodeName has MetalNodeLabel. This
+// tells whether the CSI node plugin of a storage engine can ever run on the
+// node. ok is false when the code cannot read the node object, because the
+// node did not register yet or no cluster is reachable. In that case,
+// callers must not treat "no label" as a result.
 func NodeIsStorageCapable(kubectlBin, nodeName string) (labelled bool, ok bool) {
 	out, err := exec.RunPrivileged(kubectlBin, "get", "node", nodeName,
 		"-o", "jsonpath={.metadata.labels."+MetalNodeLabelKey+"}").Output()
@@ -190,34 +194,35 @@ func NodeIsStorageCapable(kubectlBin, nodeName string) (labelled bool, ok bool) 
 	return strings.TrimSpace(string(out)) == MetalNodeLabelValue, true
 }
 
-// StorageEngineApplied reports whether the storage device has already been
-// prepared for some engine - used by the storage.engine settingField to
-// lock itself.
+// StorageEngineApplied reports whether the storage device is already
+// prepared for an engine. The storage.engine settingField uses it to lock
+// itself.
 func StorageEngineApplied() bool {
 	_, err := AppliedStorageEngine()
 	return err == nil
 }
 
-// AppliedStorageEngine returns the engine name recorded in storageMarkerPath,
-// or an error if the disk hasn't been prepared for any engine yet.
+// AppliedStorageEngine returns the engine name in storageMarkerPath. If the
+// disk is not prepared for an engine, it returns an error.
 func AppliedStorageEngine() (string, error) {
 	return marker.Read(storageMarkerPath)
 }
 
-// markStorageEngineApplied records engine as the one the disk is prepared
-// for. write is the caller's privileged file-write primitive, since this
-// package has no access to package main.
+// markStorageEngineApplied records engine as the engine that the disk is
+// prepared for. write is the privileged file-write function of the caller,
+// because this package cannot use package main.
 func markStorageEngineApplied(write func(path string, data []byte) error, engine string) error {
 	return marker.Write(write, storageMarkerPath, engine)
 }
 
-// PrepareStorageDevice prepares storagePartitionPath for engine, run as its
-// own install step before the engine's Helm chart is applied. It's the
-// backend half of the engine lock: Settings already blocks picking a
-// different engine once storageMarkerPath exists, but this guard defends
-// against a hand-edited config file bypassing that. wrap adapts a progress
-// line into the caller's tea.Msg type; write is the caller's privileged
-// file-write primitive.
+// PrepareStorageDevice prepares storagePartitionPath for engine. It runs as
+// its own install step, before the Helm chart of the engine is applied.
+//
+// It is the second half of the engine lock. Settings already blocks a change
+// of engine after storageMarkerPath exists. This check also blocks a change
+// in a configuration file that a person edited manually. wrap changes a
+// progress line into the tea.Msg type of the caller. write is the privileged
+// file-write function of the caller.
 func PrepareStorageDevice(engine string, ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, write func(path string, data []byte) error) error {
 	if applied, err := AppliedStorageEngine(); err == nil {
 		if applied == engine {
@@ -229,8 +234,8 @@ func PrepareStorageDevice(engine string, ch chan<- exec.StepMsg, wrap func(line 
 
 	switch engine {
 	case "rook-ceph":
-		// Rook-Ceph discovers the raw partition itself (see the
-		// useAllDevices patch in manifests/rook-ceph/overlays/ruddervirt).
+		// Rook-Ceph finds the raw partition itself (see the useAllDevices
+		// patch in manifests/rook-ceph/overlays/ruddervirt).
 		ch <- wrap("Rook-Ceph uses the raw device. The device needs no preparation.")
 	case "longhorn":
 		device, err := storagePartitionPath()
@@ -255,18 +260,18 @@ func PrepareStorageDevice(engine string, ch chan<- exec.StepMsg, wrap func(line 
 	return markStorageEngineApplied(write, engine)
 }
 
-// prepareLonghornDevice formats device (if it doesn't already hold a
-// filesystem) and mounts it at longhornDataPath.
+// prepareLonghornDevice formats device, if it has no file system, and mounts
+// it at longhornDataPath.
 func prepareLonghornDevice(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, write func(path string, data []byte) error, device string) error {
 	if exec.RunPrivileged(findmntBin, "--noheadings", longhornDataPath).Run() == nil {
 		ch <- wrap(fmt.Sprintf("%s already mounted", longhornDataPath))
 		return nil
 	}
 
-	// blkid's exit code isn't reliable here: it exits 0 on a bare,
-	// unformatted device as long as it can read the partition table. -o
-	// value -s TYPE narrows to the filesystem-type tag, so empty output is
-	// the real "no filesystem" signal.
+	// The exit code of blkid is not reliable here. It exits with 0 on a
+	// device with no format, if it can read the partition table. -o value -s
+	// TYPE limits the output to the file-system type, so empty output is the
+	// real sign of "no file system".
 	fsType, _ := exec.RunPrivileged(blkidBin, "-o", "value", "-s", "TYPE", device).Output()
 	if strings.TrimSpace(string(fsType)) == "" {
 		ch <- wrap(fmt.Sprintf("Formatting %s as ext4...", device))
@@ -303,8 +308,8 @@ WantedBy=local-fs.target
 	return exec.RunStreamed(ch, wrap, "/usr/bin/systemctl", "enable", "--now", "var-lib-longhorn.mount")
 }
 
-// prepareOpenEBSDevice turns device into an LVM thin-pool volume group,
-// which the LVM LocalPV CSI driver provisions volumes from.
+// prepareOpenEBSDevice makes device into an LVM volume group with a thin
+// pool. The LVM LocalPV CSI driver provisions volumes from it.
 func prepareOpenEBSDevice(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, device string) error {
 	if exec.RunPrivileged(vgsBin, "--noheadings", "-o", "vg_name", OpenebsVGName).Run() == nil {
 		ch <- wrap(fmt.Sprintf("Volume group %s already exists", OpenebsVGName))

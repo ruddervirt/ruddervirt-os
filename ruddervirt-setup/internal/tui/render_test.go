@@ -48,7 +48,8 @@ func TestRenderHomeStatus(t *testing.T) {
 		t.Errorf("RenderHomeStatus(...) = %q, want %q", got, want)
 	}
 
-	// Services alone (System not known yet) still renders, and vice versa.
+	// Services alone (System not known yet) still renders. The opposite case
+	// also renders.
 	wantSvcOnly := "Status\n" + WrapIndented("● k3s   ● kube-ovn", 2, wideEnoughToNeverWrap) + "\n\n"
 	if got := RenderHomeStatus(statuses, status.HostStats{}, time.Time{}, wideEnoughToNeverWrap); got != wantSvcOnly {
 		t.Errorf("RenderHomeStatus(statuses, zero value, ...) = %q, want services-only block %q", got, wantSvcOnly)
@@ -59,9 +60,8 @@ func TestRenderHomeStatus(t *testing.T) {
 	}
 }
 
-// TestRenderHomeStatusWrapsOnNarrowTerminal is a regression test: a long
-// combined status line used to just run past the terminal edge on a narrow
-// SSH window instead of wrapping.
+// TestRenderHomeStatusWrapsOnNarrowTerminal is a regression test. A long
+// status line went past the edge of a narrow SSH window and did not wrap.
 func TestRenderHomeStatusWrapsOnNarrowTerminal(t *testing.T) {
 	statuses := []status.ServiceStatus{
 		{Name: "k3s", State: "running"},

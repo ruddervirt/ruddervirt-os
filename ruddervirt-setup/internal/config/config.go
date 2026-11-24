@@ -20,39 +20,39 @@ import (
 )
 
 const (
-	// ConfigPath is where Config is persisted - root-owned, so writes go
-	// through WritePrivileged rather than a direct os.WriteFile.
+	// ConfigPath is the file that stores Config. root owns it, so writes go
+	// through WritePrivileged and not a direct os.WriteFile.
 	ConfigPath = "/etc/ruddervirt/ruddervirt-setup.yaml"
-	// ZincatiConfigPath matches the drop-in server.bu provisions at image
-	// build time, so this TUI and Ignition's baked-in default share one
-	// source of truth.
+	// ZincatiConfigPath is the same drop-in path that server.bu writes when
+	// the image is built. Thus this TUI and the Ignition default use one
+	// definition.
 	ZincatiConfigPath = "/etc/zincati/config.d/99-ruddervirt-updates.toml"
 )
 
 type SystemConfig struct {
 	AutoUpdate bool `yaml:"auto_update"`
-	// PasswordChanged records that the admin password has been confirmed
-	// changed from server.bu's well-known default (see
-	// checkPasswordChangedCmd in password.go). Once true, "configure" skips
-	// re-checking /etc/shadow every time.
+	// PasswordChanged records that the admin password is no longer the
+	// public default from server.bu (see checkPasswordChangedCmd in
+	// password.go). When it is true, "configure" does not read /etc/shadow
+	// again each time.
 	PasswordChanged bool `yaml:"password_changed"`
-	// RootLocked records that root's password has been locked (see
-	// internal/password.LockRootAccount). Current images never provision a
-	// root password at all, but nodes installed from an earlier image got the
-	// same well-known default hash as admin, so "configure" re-checks
-	// /etc/shadow until this is true - otherwise a node whose admin password
-	// was already changed (PasswordChanged=true) would never pass through the
-	// lock step.
+	// RootLocked records that the root password is locked (see
+	// internal/password.LockRootAccount). Current images never give root a
+	// password. But nodes from an earlier image got the same public default
+	// hash as admin. Thus "configure" reads /etc/shadow again until this is
+	// true. Without this field, a node with a changed admin password
+	// (PasswordChanged=true) never gets to the lock step.
 	RootLocked bool `yaml:"root_locked"`
-	// HostnameDeclared records that the operator has confirmed/set the
-	// hostname away from (or explicitly kept) server.bu's default (see
-	// internal/hostname.HostnameIsDefault). Once true, "configure" skips
-	// re-checking the live hostname.
+	// HostnameDeclared records that the operator set a hostname that is not
+	// the server.bu default, or kept the default on purpose (see
+	// internal/hostname.HostnameIsDefault). When it is true, "configure"
+	// does not read the live hostname again.
 	HostnameDeclared bool `yaml:"hostname_declared"`
-	// AileronUIEnabled toggles the aileronUI.enabled Helm value (see
-	// applyAileron in aileron_bridge.go). Defaults to true, but the chart
-	// flags the UI as UNAUTHENTICATED and able to create/delete VMs and open
-	// any console - worth letting an operator turn off on an untrusted network.
+	// AileronUIEnabled sets the aileronUI.enabled Helm value (see
+	// applyAileron in aileron_bridge.go). The default is true. But the chart
+	// marks the UI as unauthenticated (no login), and the UI can create and
+	// delete VMs and open any console. On a network that is not trusted, the
+	// operator can turn it off.
 	AileronUIEnabled bool `yaml:"aileron_ui_enabled"`
 }
 
@@ -65,19 +65,21 @@ type VersionsConfig struct {
 	Multus   string `yaml:"multus"`
 }
 
-// StorageConfig.Engine picks which storage layer prepareStorageDevice and
+// StorageConfig.Engine selects the storage layer that prepareStorageStep and
 // prepareK3sStep set up: "rook-ceph", "longhorn", or "openebs" (LVM
-// LocalPV). Once the disk is actually prepared for an engine, the choice
-// locks (see the storage.engine SettingField's Locked func below) - switching
-// engines on a node that may hold VM data isn't a supported migration.
+// LocalPV). After the disk is prepared for an engine, the choice is locked
+// (see the Locked function of the storage.engine SettingField below). A
+// change of engine on a node that can hold VM data is not a supported
+// migration.
 type StorageConfig struct {
 	Engine string `yaml:"engine"`
 }
 
-// StabilizerConfig holds only the non-secret values needed to (re-)apply the
-// stabilizer HelmChart, e.g. on a future version bump. NATS credentials and
-// the Nebula mesh identity are NEVER stored here, or anywhere in Config -
-// see pendingStabilizer* in stabilizer.go.
+// StabilizerConfig holds only the values that are not secret and that are
+// necessary to apply the stabilizer HelmChart again, for example for a later
+// version change. The NATS credentials and the Nebula mesh identity are
+// never stored here, or anywhere in Config. See pendingStabilizer* in
+// internal/stabilizer/stabilizer.go.
 type StabilizerConfig struct {
 	Zone    string `yaml:"zone"`
 	NatsURL string `yaml:"nats_url"`
@@ -91,17 +93,20 @@ type Config struct {
 	Storage    StorageConfig         `yaml:"storage"`
 	Stabilizer StabilizerConfig      `yaml:"stabilizer"`
 
-	// ClusterBaseline is runtime-only, never saved: the cluster-scoped
-	// versions (keyed like VersionCache.ClusterVersions) that this session
-	// read from the live cluster when it started - i.e. what the operator
-	// was looking at when they picked versions and pressed Apply. Package
-	// main attaches it to the cfg it hands the install pipeline (see
-	// model.installCfg), and each cluster-wide step re-probes the cluster
-	// right before writing and aborts if a component moved off this
-	// baseline (see clusterVersionConflict in k3s_bridge.go): an upgrade
-	// driven from another node mid-session fails this apply instead of being
-	// silently overwritten. nil/absent key means the session never learned
-	// that version, which falls back to a plain "never downgrade" check.
+	// ClusterBaseline exists only at runtime and is never saved. It holds
+	// the cluster-scoped versions (with the same keys as
+	// VersionCache.ClusterVersions) that this session read from the live
+	// cluster when it started. This is what the operator saw when they
+	// selected versions and pressed Apply.
+	//
+	// Package main attaches it to the cfg for the install pipeline (see
+	// model.installCfg). Each cluster-wide step reads the cluster again
+	// immediately before it writes. If a component is no longer at this
+	// baseline, the step stops (see clusterVersionConflict in
+	// k3s_bridge.go). Thus an upgrade from another node during the session
+	// makes this apply fail, and the apply does not overwrite it. A nil map
+	// or a missing key means that the session never read that version. Then
+	// only the "never downgrade" check applies.
 	ClusterBaseline map[string]string `yaml:"-"`
 }
 
@@ -138,11 +143,12 @@ func DefaultConfig() Config {
 	}
 }
 
-// LoadConfig reads path and overlays it onto the defaults. A missing file is
-// not an error - it just means the operator hasn't changed anything yet.
-// The file is only written on an explicit save (see SaveConfig), since
-// /etc/ruddervirt is root-owned and writing it at startup, before the TUI
-// has even painted, would surprise the operator with a password prompt.
+// LoadConfig reads path and puts it over the defaults. A missing file is not
+// an error. It means that the operator did not change anything yet.
+//
+// The file is written only on an explicit save (see SaveConfig). root owns
+// /etc/ruddervirt, so a write at startup, before the TUI shows anything,
+// causes an unexpected password prompt.
 func LoadConfig(path string) (Config, error) {
 	cfg := DefaultConfig()
 
@@ -160,19 +166,20 @@ func LoadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// ConfigSaved reports whether ConfigPath exists, i.e. the operator has saved
-// Settings at least once via "configure". Gates the home screen's
-// "Services" summary, since probing systemctl/kubectl is pointless (and
-// misleading) on an unconfigured system. A var (like exec.DefaultRunner) so
-// tests can swap it instead of depending on the real /etc/ruddervirt path.
+// ConfigSaved reports whether ConfigPath exists, which means that the
+// operator saved Settings at least one time with "configure". The "Services"
+// summary of the home screen shows only if it is true, because systemctl and
+// kubectl probes on a system with no configuration give wrong information.
+// It is a variable (like exec.DefaultRunner), so tests can replace it and do
+// not need the real /etc/ruddervirt path.
 var ConfigSaved = func() bool {
 	_, err := os.Stat(ConfigPath)
 	return err == nil
 }
 
-// SaveConfig writes cfg to path. /etc/ruddervirt is root-owned, so the file
-// is written to a temp path first and moved into place with runPrivileged,
-// mirroring how installSteps writes the k3s systemd unit.
+// SaveConfig writes cfg to path with WritePrivileged. root owns
+// /etc/ruddervirt, so WritePrivileged writes a temporary file first and
+// moves it into place with a privileged command.
 func SaveConfig(cfg Config, path string) error {
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
@@ -181,9 +188,9 @@ func SaveConfig(cfg Config, path string) error {
 	return WritePrivileged(path, data)
 }
 
-// WriteZincatiConfig switches Fedora CoreOS's update agent between its
-// periodic Saturday-midnight window (the server.bu default) and fully
-// disabled, by rewriting the one Zincati drop-in this project owns.
+// WriteZincatiConfig changes the update agent of Fedora CoreOS between its
+// weekly window at Saturday midnight (the server.bu default) and fully off.
+// It writes the one Zincati drop-in that this project owns.
 func WriteZincatiConfig(autoUpdate bool, path string) error {
 	content := `[updates]
 enabled = false
@@ -205,9 +212,9 @@ length_minutes = 60
 	return WritePrivileged(path, []byte(content))
 }
 
-// WritePrivileged writes data to path via a temp file + privileged move, so
-// callers never need to hold write access to path's parent directory
-// themselves.
+// WritePrivileged writes data to a temporary file and moves it to path with
+// a privileged command. Thus callers do not need write access to the parent
+// directory of path.
 func WritePrivileged(path string, data []byte) error {
 	tmp, err := os.CreateTemp("", "ruddervirt-setup-*")
 	if err != nil {
@@ -223,8 +230,9 @@ func WritePrivileged(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	// os.CreateTemp defaults to 0600; these files are meant to be readable
-	// config/env files, not secrets, so open them up like k3s.service does.
+	// os.CreateTemp uses mode 0600 by default. These files are configuration
+	// and environment files that must be readable. They are not secrets, so
+	// give them the same mode as k3s.service.
 	if err := os.Chmod(tmpPath, 0644); err != nil {
 		return err
 	}
@@ -235,87 +243,91 @@ func WritePrivileged(path string, data []byte) error {
 	if out, err := exec.RunPrivileged("/usr/bin/mv", tmpPath, path).CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
 	}
-	// The temp file was created in /tmp as the invoking (non-root) user, so
-	// the rename above preserves both that ownership and /tmp's SELinux
-	// label (tmp_t). Each written file is mode 0644 so plain DAC checks pass
-	// for root, but Fedora CoreOS enforces SELinux: a tmp_t file read by a
-	// service in its own domain (e.g. systemd-modules-load reading a
-	// modules-load.d drop-in) is rejected with EACCES / "Permission denied"
-	// at boot. Normalize both attributes now so the moved file is root:root
-	// and carries the context its destination path dictates.
+	// The temporary file was created in /tmp by the user who runs the tool
+	// (not root). The rename above keeps that owner and the SELinux label of
+	// /tmp (tmp_t). Each file has mode 0644, so the plain permission checks
+	// pass for root.
+	//
+	// But Fedora CoreOS enforces SELinux. If a service in its own domain
+	// reads a tmp_t file, SELinux rejects it with EACCES ("Permission
+	// denied") at boot. An example is systemd-modules-load with a
+	// modules-load.d drop-in. Thus set both attributes now, so that the
+	// moved file is root:root and has the context of its target path.
 	if out, err := exec.RunPrivileged("/usr/bin/chown", "root:root", path).CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
 	}
 	if out, err := exec.RunPrivileged("/usr/sbin/restorecon", path).CombinedOutput(); err != nil {
-		// Best-effort: only SELinux hosts (FCOS) have relabeling to do, and
-		// failing here would block writing config on permissive/dev hosts.
+		// A failure here is not fatal. Only SELinux hosts (Fedora CoreOS)
+		// need a relabel. A failure on a permissive or development host must
+		// not block the configuration write.
 		_ = out
 	}
 	return nil
 }
 
-// VersionCache carries the model's in-flight k3s/aileron version-fetch
-// results, plus other live-detected cluster state, into SettingField.Options
-// and SettingField.Locked, so those funcs read it via this parameter instead
-// of a package-level global.
+// VersionCache carries the k3s and aileron version results that the model is
+// fetching, and other live cluster state, into SettingField.Options and
+// SettingField.Locked. Thus those functions read the data from this
+// parameter and not from a package-level global.
 type VersionCache struct {
 	K3s     []string
 	Aileron []string
-	// StabilizerDetected is true when a HelmChart named "stabilizer" exists
-	// on the cluster (see internal/aileron.StabilizerChartPresent). Locks
-	// the Aileron SettingFields below.
+	// StabilizerDetected is true when a HelmChart with the name "stabilizer"
+	// exists on the cluster (see internal/aileron.StabilizerChartPresent).
+	// It locks the Aileron SettingFields below.
 	StabilizerDetected bool
-	// ClusterJoinTarget is non-empty on a node that joined an existing
-	// cluster (see internal/k3s.NodeMembership, surfaced as package main's
-	// cachedClusterJoinTarget). Informational on this screen - the home
-	// screen renders it, and the install pipeline skips the cluster-wide
-	// steps off it - but deliberately NOT a reason to lock a cluster-scoped
-	// field: see ClusterVersions below.
+	// ClusterJoinTarget is not empty on a node that joined an existing
+	// cluster (see internal/k3s.NodeMembership, which package main keeps as
+	// cachedClusterJoinTarget). On this screen it is only information. The
+	// home screen shows it, and the install pipeline uses it to skip the
+	// cluster-wide steps. It is not a reason to lock a cluster-scoped field.
+	// See ClusterVersions below.
 	ClusterJoinTarget string
 	// ClusterVersions maps a cluster-scoped SettingField.Key to the version
-	// the live cluster actually runs for that component (package main's
-	// cachedClusterVersions, from internal/status.FetchClusterComponentVersions).
-	// Empty/absent means "unknown" - not installed, unreachable, or k3s
-	// isn't up yet - never a version.
+	// of that component that runs on the live cluster (cachedClusterVersions
+	// in package main, from internal/status.FetchClusterComponentVersions).
+	// An empty or missing value means "unknown": not installed, not
+	// reachable, or k3s is not running yet. It is never a version.
 	//
-	// Every cluster-scoped component is a single cluster-wide object, so it
-	// can legitimately be upgraded from any control-plane node and the rest
-	// of the cluster picks the change up by definition. What used to make
-	// that unsafe wasn't the node doing the upgrading, it was that each
-	// node's idea of "the current version" came from its own
-	// ruddervirt-setup.yaml: a joining node showed its image's defaults, and
-	// every node other than the one that performed an upgrade kept a stale
-	// value it would re-apply - a downgrade. Reading the running version
-	// back from the cluster removes the premise, so these fields stay
-	// editable on every node and reconcile through clusterVersionFloor
-	// below.
+	// Each cluster-scoped component is one object for the full cluster. Thus
+	// any control-plane node can upgrade it, and the rest of the cluster
+	// gets the change automatically. The node that did the upgrade was not
+	// the problem. The problem was that each node read "the current version"
+	// from its own ruddervirt-setup.yaml. A joining node showed the defaults
+	// of its image. Each node other than the one that did an upgrade kept an
+	// old value and could apply it again, which is a downgrade. The running
+	// version now comes from the cluster, so the problem cannot occur. These
+	// fields stay editable on all nodes, and clusterVersionFloor below
+	// merges the values.
 	ClusterVersions map[string]string
 }
 
-// SettingField binds one editable Settings-screen row to the Config field it
-// reads and writes. Text fields use Get/Set with validation; boolean fields
-// use toggle instead and flip immediately on Enter with no text-edit step.
+// SettingField connects one editable row of the Settings screen to the
+// Config field that it reads and writes. Text fields use Get and Set with
+// validation. Boolean fields use toggle, which changes the value immediately
+// on Enter with no edit step.
 type SettingField struct {
 	Key   string
 	Label string
 	Get   func(cfg *Config) string
 	Set   func(cfg *Config, val string) error
-	// Options, if non-nil, marks this as a select field: Enter opens a
-	// picker listing its return value instead of a free-text edit box.
-	// Computed fresh each time (not cached on the field) since the choices
-	// can depend on live state (detected NICs, fetched k3s releases).
+	// Options, if not nil, makes this a select field. Enter opens a picker
+	// with the values that Options returns, not a free-text edit box. The
+	// values are calculated each time and not stored on the field, because
+	// they can depend on live state (the NICs found, the k3s releases
+	// fetched).
 	Options      func(cfg *Config, versions VersionCache) []string
 	Advanced     bool // hidden behind the Settings screen's "Advanced settings" toggle
 	StaticOnly   bool // only shown (nested under "IP addressing") when Network.Addressing == "static"
 	NetworkSetup bool // hidden behind the "Local physical network setup" toggle
-	// UpdateScreen moves the field off Settings onto the Update screen
-	// instead (see UpdateRows in internal/tui/screens/update.go), so
-	// upgrades live in one place separate from plain settings.
+	// UpdateScreen moves the field from Settings to the Update screen (see
+	// UpdateRows in internal/tui/screens/update.go). Thus all upgrades are
+	// in one place, separate from the usual settings.
 	UpdateScreen bool
-	// Locked, if non-nil, can make the field temporarily read-only: Enter
-	// becomes a no-op and the row shows the returned reason instead of
-	// letting the operator edit/pick a new value. nil (the default for
-	// every existing field) always means editable.
+	// Locked, if not nil, can make the field read-only for a time. Enter
+	// then does nothing, and the row shows the returned reason. The operator
+	// cannot edit or select a new value. nil, the default for the existing
+	// fields, always means editable.
 	Locked func(cfg *Config, versions VersionCache) (bool, string)
 }
 
@@ -358,11 +370,11 @@ func parseDNSList(val string) ([]string, error) {
 	return out, nil
 }
 
-// stabilizerLocked backs both Aileron SettingFields' Locked funcs: if aileron
-// is owned by a separate "stabilizer" Helm chart (see
-// internal/aileron.StabilizerChartPresent), ruddervirt-setup must not touch
-// it. prepareK3sStep (k3s_bridge.go) re-checks this at apply time too, so
-// it's not just the interactive picker that's guarded.
+// stabilizerLocked is the Locked function of both Aileron SettingFields. If
+// a separate "stabilizer" Helm chart owns aileron (see
+// internal/aileron.StabilizerChartPresent), ruddervirt-setup must not change
+// it. prepareK3sStep (k3s_bridge.go) does the same check at apply time, so
+// the interactive picker is not the only guard.
 func stabilizerLocked(c *Config, versions VersionCache) (bool, string) {
 	if versions.StabilizerDetected {
 		return true, "managed by stabilizer"
@@ -371,15 +383,16 @@ func stabilizerLocked(c *Config, versions VersionCache) (bool, string) {
 }
 
 // ClusterScopedVersionFields lists, by SettingField.Key, the version fields
-// whose value is one cluster-wide object rather than this node's state, in
-// the order internal/status probes them. Exported so package main can
-// reconcile exactly these against the live cluster (and so a test can catch
-// a new cluster-scoped field being added without being listed here).
+// whose value is one object for the full cluster and not the state of this
+// node. The order is the order in which internal/status probes them. It is
+// exported so that package main can merge exactly these with the live
+// cluster. It also lets a test find a new cluster-scoped field that is not
+// in this list.
 //
-// versions.k3s is deliberately absent: the k3s binary is per-node
-// (/usr/local/bin/k3s, installed by InstallK3sStep), so each server is
-// upgraded on its own and its configured value is already the truth for
-// this node.
+// versions.k3s is not in the list on purpose. The k3s binary is different on
+// each node (/usr/local/bin/k3s, installed by InstallK3sStep). Thus each
+// server is upgraded by itself, and its configured value is already correct
+// for this node.
 var ClusterScopedVersionFields = []string{
 	"versions.kubeovn",
 	"versions.multus",
@@ -388,19 +401,21 @@ var ClusterScopedVersionFields = []string{
 	"versions.aileron",
 }
 
-// clusterVersionFloor is what a cluster-scoped field's picker must treat as
-// "current": the newer of this node's configured value and what the cluster
-// actually runs. Both directions of that max() matter.
+// clusterVersionFloor is the value that the picker of a cluster-scoped field
+// must use as "current": the newer of the configured value of this node and
+// the version that runs on the cluster. Both cases are important.
 //
-// Taking the cluster's value when it's newer is what lets a node whose
-// config predates an upgrade (including a node that just joined, whose
-// config is only its image's defaults) see the truth and never offer to
-// "upgrade" to something older than what's running. Keeping the configured
-// value when IT is newer is what makes the reconciliation race-free: an
-// operator's freshly picked version is always >= the cluster's, so a
-// cluster probe landing after their pick can never undo it.
+// If the cluster value is newer, the function uses it. Thus a node with an
+// old configuration sees the real version, and never offers an "upgrade" to
+// a version older than the one that runs. This includes a node that just
+// joined, whose configuration has only the defaults of its image.
 //
-// See versions.NewerVersion for the same rule applied at apply time.
+// If the configured value is newer, the function keeps it. This makes the
+// merge free of races. A version that the operator just selected is always
+// >= the cluster version, so a cluster probe after the selection can never
+// undo it.
+//
+// versions.NewerVersion applies the same rule at apply time.
 func clusterVersionFloor(key, configured string, versions VersionCache) string {
 	return versionspkg.NewerVersion(configured, versions.ClusterVersions[key])
 }
@@ -428,8 +443,8 @@ var SettingFields = []SettingField{
 		},
 	},
 	{
-		// Only reachable in the UI when addressing is static (see
-		// screens.SettingsModel.Rows), so validation can stay strict.
+		// The UI shows this field only for static addressing (see
+		// screens.SettingsModel.Rows), so the validation can stay strict.
 		Key: "network.static_ip", Label: "Static IP", StaticOnly: true,
 		Get: func(c *Config) string { return c.Network.StaticIP },
 		Set: func(c *Config, v string) error {
@@ -522,9 +537,10 @@ var SettingFields = []SettingField{
 		Key: "versions.k3s", Label: "k3s", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.K3s },
 		Options: func(c *Config, versions VersionCache) []string {
-			// k3s doesn't support downgrades, so never offer anything older
-			// than what's configured - equivalent to "the installed
-			// version," but available even before the first install runs.
+			// k3s does not support downgrades, so never offer a version
+			// older than the configured version. That is the same as "the
+			// installed version", but it is also available before the first
+			// install.
 			var available []string
 			for _, v := range versions.K3s {
 				cmp, ok := k3s.CompareK3sVersions(v, c.Versions.K3s)
@@ -544,9 +560,10 @@ var SettingFields = []SettingField{
 		Key: "versions.kubeovn", Label: "kube-ovn", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.KubeOVN },
 		Options: func(c *Config, versions VersionCache) []string {
-			// Hand-curated allowlist (supported-versions.yaml), same as
-			// KubeVirt/CDI below, not a live fetch - CNI components get no
-			// benefit of the doubt on an untested upstream release.
+			// This uses the allowlist that maintainers edit by hand
+			// (supported-versions.yaml), like KubeVirt and CDI below. It is
+			// not downloaded. A CNI component must never use an upstream
+			// release that was not tested.
 			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.KubeOVN,
 				clusterVersionFloor("versions.kubeovn", c.Versions.KubeOVN, versions))
 		},
@@ -559,7 +576,7 @@ var SettingFields = []SettingField{
 		Key: "versions.multus", Label: "Multus", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.Multus },
 		Options: func(c *Config, versions VersionCache) []string {
-			// Same hand-curated-allowlist reasoning as versions.kubeovn above.
+			// The same allowlist reason as versions.kubeovn above.
 			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.Multus,
 				clusterVersionFloor("versions.multus", c.Versions.Multus, versions))
 		},
@@ -596,9 +613,10 @@ var SettingFields = []SettingField{
 		Key: "versions.aileron", Label: "Aileron", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.Aileron },
 		Options: func(c *Config, versions VersionCache) []string {
-			// Aileron ships too frequently for a hand-curated list (unlike
-			// KubeVirt/CDI) - fetch live from GitHub, same reasoning as
-			// versions.k3s: never offer a downgrade from what's configured.
+			// Aileron releases too often for a list that maintainers edit by
+			// hand (not like KubeVirt and CDI). Thus the versions come from
+			// GitHub, for the same reason as versions.k3s. Never offer a
+			// downgrade from the configured version.
 			floor := clusterVersionFloor("versions.aileron", c.Versions.Aileron, versions)
 			var available []string
 			for _, v := range versions.Aileron {
@@ -618,14 +636,15 @@ var SettingFields = []SettingField{
 			c.Versions.Aileron = v
 			return nil
 		},
-		// Locks whenever a HelmChart named "stabilizer" is on the cluster -
-		// then it's that chart's version to set, not ruddervirt-setup's.
-		// Being on a joining node is NOT a lock reason: see
+		// This field locks when a HelmChart with the name "stabilizer" is on
+		// the cluster. Then that chart sets the version, not
+		// ruddervirt-setup. A joining node is not a reason to lock. See
 		// VersionCache.ClusterVersions.
 		Locked: stabilizerLocked,
 	},
 	{
-		// UNAUTHENTICATED when on - see AileronUIEnabled's doc comment.
+		// When this is on, the UI has no login. See the doc comment of
+		// AileronUIEnabled.
 		Key: "system.aileron_ui_enabled", Label: "Aileron UI (no login required)",
 		Get: func(c *Config) string {
 			if c.System.AileronUIEnabled {
@@ -638,12 +657,13 @@ var SettingFields = []SettingField{
 			c.System.AileronUIEnabled = v == "on"
 			return nil
 		},
-		// Same reasoning as versions.aileron above - both Aileron fields
-		// lock together once a "stabilizer" chart is detected. Unlike the
-		// version fields there is nothing to reconcile against the cluster
-		// here: this is a Helm value the operator sets deliberately, not a
-		// version that goes stale into a downgrade, and it is cluster-wide
-		// in exactly the same way - so any control-plane node may change it.
+		// The same reason as versions.aileron above. Both Aileron fields
+		// lock together when a "stabilizer" chart is found. This field is
+		// different from the version fields, because there is nothing to
+		// merge with the cluster. It is a Helm value that the operator sets
+		// on purpose. It is not a version that gets old and causes a
+		// downgrade. It applies to the full cluster in the same way, so any
+		// control-plane node can change it.
 		Locked: stabilizerLocked,
 	},
 	{
@@ -654,9 +674,9 @@ var SettingFields = []SettingField{
 			c.Storage.Engine = v
 			return nil
 		},
-		// Locks once the disk is prepared for an engine (see storage.go) -
-		// switching engines on a node that may hold VM data isn't a
-		// supported migration.
+		// This field locks after the disk is prepared for an engine (see
+		// storage.go). A change of engine on a node that can hold VM data is
+		// not a supported migration.
 		Locked: func(c *Config, versions VersionCache) (bool, string) {
 			if storage.StorageEngineApplied() {
 				return true, "locked — disk already prepared for " + c.Storage.Engine + ", reinstall OS to change"
@@ -666,32 +686,35 @@ var SettingFields = []SettingField{
 	},
 }
 
-// EffectiveVersion reports the version to show for f and to compare its
-// picker options against: for a cluster-scoped field, the newer of this
-// node's configured value and what the cluster actually runs; for every
-// other field, simply the configured value.
+// EffectiveVersion reports the version to show for f, and to compare its
+// picker options with. For a cluster-scoped field, this is the newer of the
+// configured value of this node and the version that runs on the cluster.
+// For all other fields, it is the configured value.
 //
-// One function so the Update screen's value column and its "an upgrade is
-// available" arrow can never disagree about what "current" means - the bug
-// that produced was an arrow offering a version the cluster had already
-// moved past. Non-cluster-scoped keys are never present in
-// VersionCache.ClusterVersions, so they fall through unchanged.
+// One function gives both the value column of the Update screen and its
+// "upgrade available" arrow. Thus they always agree about what "current"
+// means. When they did not agree, the arrow offered a version that the
+// cluster already passed. Keys that are not cluster-scoped are never in
+// VersionCache.ClusterVersions, so they do not change.
 func EffectiveVersion(f SettingField, cfg *Config, versions VersionCache) string {
 	return clusterVersionFloor(f.Key, f.Get(cfg), versions)
 }
 
-// ReconcileClusterVersions raises every cluster-scoped version in cfg to
-// what the live cluster reports, returning the keys it changed.
+// ReconcileClusterVersions raises each cluster-scoped version in cfg to the
+// version that the live cluster reports. It returns the keys that it
+// changed.
 //
-// Upward only, which is the whole safety argument: it repairs a node whose
-// config predates an upgrade performed from another node - the case that
-// would otherwise re-apply an older version and downgrade the cluster - and
-// it cannot touch a version the operator just picked, since that is by
-// construction >= the cluster's (the pickers floor at clusterVersionFloor).
-// A cluster probe landing at any moment is therefore safe to apply.
+// It only raises values, and that is why it is safe. It repairs a node whose
+// configuration is older than an upgrade from another node. Without the
+// repair, that node applies an older version again and downgrades the
+// cluster. It cannot change a version that the operator just selected,
+// because that version is always >= the cluster version (the pickers start
+// at clusterVersionFloor). Thus a cluster probe is safe to apply at any
+// time.
 //
-// Callers persist cfg when the returned slice is non-empty; an empty slice
-// means this node already agreed with the cluster and nothing was written.
+// Callers save cfg when the returned slice is not empty. An empty slice
+// means that this node already agreed with the cluster, and nothing was
+// written.
 func ReconcileClusterVersions(cfg *Config, versions VersionCache) []string {
 	var changed []string
 	for _, f := range SettingFields {
@@ -704,9 +727,9 @@ func ReconcileClusterVersions(cfg *Config, versions VersionCache) []string {
 			continue
 		}
 		if err := f.Set(cfg, effective); err != nil {
-			// Set can only fail on validation, and effective came from
-			// the same curated version shape as current - skip rather
-			// than abort the rest of the reconciliation.
+			// Set can fail only on validation, and effective has the same
+			// version shape as current. Skip this key and do not stop the
+			// rest of the merge.
 			continue
 		}
 		changed = append(changed, f.Key)

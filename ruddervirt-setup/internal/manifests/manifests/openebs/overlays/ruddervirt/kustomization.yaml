@@ -1,8 +1,8 @@
-# No cluster-specific overrides needed yet - kept for structural
-# consistency with manifests/rook-ceph and manifests/longhorn, whose
-# overlays/ruddervirt directories carry single-node patches. If a
-# ruddervirt-specific override is ever needed here, add a `patches:` entry
-# the same way those do.
+# There are no cluster-specific overrides yet. This file exists so the
+# structure is the same as manifests/rook-ceph and manifests/longhorn, whose
+# overlays/ruddervirt directories have single-node patches. If an override
+# for ruddervirt becomes necessary here, add a `patches:` entry in the same
+# way as those files.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

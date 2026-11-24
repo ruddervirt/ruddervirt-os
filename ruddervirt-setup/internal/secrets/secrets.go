@@ -12,12 +12,12 @@ import (
 	"ruddervirt-setup/internal/exec"
 )
 
-// SecretManifestYAML renders a `kind: Secret` object with every value in
-// data already base64-encoded into the `data:` field (never `stringData:`),
-// so arbitrary multi-line secret content (e.g. a Nebula config.yml) can
-// never break the manifest's own YAML structure. Keys are sorted for
-// deterministic output; name/namespace are always trusted package
-// constants, never operator input.
+// SecretManifestYAML renders a `kind: Secret` object. It base64-encodes each
+// value in data into the `data:` field, never into `stringData:`. Thus
+// secret content with many lines, for example a Nebula config.yml, cannot
+// break the YAML of the manifest. The keys are sorted, so the output is
+// always the same. name and namespace are always package constants, never
+// operator input.
 func SecretManifestYAML(name, namespace string, data map[string][]byte) string {
 	keys := make([]string, 0, len(data))
 	for k := range data {
@@ -33,14 +33,18 @@ func SecretManifestYAML(name, namespace string, data map[string][]byte) string {
 	return b.String()
 }
 
-// ApplySecretManifest writes manifestYAML to a tempfile (os.CreateTemp's
-// default 0600 tightened explicitly, defense-in-depth), applies it with
-// `kubectl apply -f`, and removes the tempfile after, success or failure.
-// Safe to stream via exec.RunStreamed - `kubectl apply -f` only ever echoes
-// "secret/<name> created", never the file's content - but this function
-// must NEVER pass manifestYAML itself to ch; any change here must preserve
-// that. wrap is the caller's tea.Msg wrapper - this package has none of
-// its own.
+// ApplySecretManifest writes manifestYAML to a temporary file and applies it
+// with `kubectl apply -f`. Then it removes the file, also after a failure.
+// os.CreateTemp already sets mode 0600. The function sets 0600 again, as a
+// second layer of protection.
+//
+// Do not send manifestYAML to ch. The manifest holds secrets. A change to
+// this function must keep this rule. Output from exec.RunStreamed is safe,
+// because `kubectl apply -f` prints only "secret/<name> created" and not the
+// file content.
+//
+// wrap is the tea.Msg wrapper of the caller. This package has none of its
+// own.
 func ApplySecretManifest(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, kubectlBin, manifestYAML string) error {
 	tmp, err := os.CreateTemp("", "ruddervirt-setup-secret-*.yaml")
 	if err != nil {

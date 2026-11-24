@@ -51,8 +51,8 @@ func TestSettingsModelResetClearsNavigationButNotPicking(t *testing.T) {
 	if got.ShowNetwork {
 		t.Error("ShowNetwork = true, want false")
 	}
-	// Reset deliberately leaves the picker fields alone - see its doc
-	// comment for why.
+	// Reset does not change the picker fields, on purpose. See its doc
+	// comment for the reason.
 	if !got.Picking {
 		t.Error("Picking = false, want left untouched (true)")
 	}
@@ -67,7 +67,7 @@ func TestSettingsModelResetClearsNavigationButNotPicking(t *testing.T) {
 	}
 }
 
-// TestSettingsModelRows covers SettingsModel.Rows.
+// TestSettingsModelRows tests SettingsModel.Rows.
 func TestSettingsModelRows(t *testing.T) {
 	cfg := config.Config{Network: network.NetworkConfig{Addressing: "dhcp"}}
 	base := SettingsModel{}
@@ -127,8 +127,8 @@ func TestSettingsModelRows(t *testing.T) {
 		m := base
 		m.ShowAdvanced = true
 		expanded := m.Rows(cfg, false)
-		// pod_cidr, svc_cidr, storage.engine, and (not yet detected) the
-		// stabilizer action row - all four now live under Advanced.
+		// pod_cidr, svc_cidr, storage.engine, and the stabilizer action row
+		// (stabilizer not detected yet). All four are under Advanced.
 		if len(expanded) != len(collapsed)+4 {
 			t.Errorf("expanded rows = %d, collapsed = %d, want a difference of 4", len(expanded), len(collapsed))
 		}
@@ -155,8 +155,8 @@ func TestSettingsModelRows(t *testing.T) {
 		if hasStabilizerActionRow(detected.Rows(cfg, true)) {
 			t.Error("stabilizer action row still present after stabilizer was detected")
 		}
-		// Every stabilizer setting becomes an in-situ row once detected -
-		// no separate action row leading anywhere.
+		// After stabilizer is detected, each stabilizer setting is a row in
+		// the table. There is no separate action row.
 		if got, want := countStabilizerDefRows(detected.Rows(cfg, true)), len(settings.StabilizerSettingDefs); got != want {
 			t.Errorf("stabilizer setting rows = %d, want %d (one per settings.StabilizerSettingDefs entry)", got, want)
 		}
@@ -232,18 +232,18 @@ func hasConfigFieldRow(rows []SettingsRow, key string) bool {
 	return false
 }
 
-// noopStabilizerValue is the StabilizerValue callback used by tests that
-// don't exercise a StabilizerDef row's rendered value itself.
+// noopStabilizerValue is the StabilizerValue callback for tests that do not
+// test the rendered value of a StabilizerDef row.
 func noopStabilizerValue(d settings.StabilizerSettingDef, state *settings.StabilizerSettingsState) string {
 	return ""
 }
 
-// TestSettingsModelStabilizerSettingDescriptionShown covers
-// SettingsModel.View - confirms both places a
-// stabilizer/aileron setting is picked/edited (the bool picker overlay and
-// the int/quantity free-text edit prompt) show its summary from
-// stabilizer-settings.yaml, so an operator isn't guessing what a setting
-// does from its key name alone.
+// TestSettingsModelStabilizerSettingDescriptionShown tests
+// SettingsModel.View. It makes sure that both places where the operator
+// selects or edits a stabilizer or Aileron setting show its summary from
+// stabilizer-settings.yaml. These are the boolean picker overlay and the
+// free-text edit prompt for int and quantity values. Thus an operator does
+// not need to guess what a setting does from its key name.
 func TestSettingsModelStabilizerSettingDescriptionShown(t *testing.T) {
 	boolDef, ok := settings.StabilizerSettingByKey("aileron_ui_enabled")
 	if !ok {

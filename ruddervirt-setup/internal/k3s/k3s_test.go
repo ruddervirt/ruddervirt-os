@@ -99,14 +99,15 @@ func TestCompareK3sVersions(t *testing.T) {
 	}
 }
 
-// testOutputMsg stands in for package main's stepOutputMsg, which isn't
-// visible here, supplied via the wrap parameter step functions take.
+// testOutputMsg replaces stepOutputMsg of package main, which this package
+// cannot see. It comes through the wrap parameter of the step functions.
 type testOutputMsg string
 
 func testWrap(l string) exec.StepMsg { return testOutputMsg(l) }
 
-// drainStrings collects every testOutputMsg sent to ch without blocking -
-// callers still hold ch open, so this only reads what's already buffered.
+// drainStrings collects each testOutputMsg sent to ch, and does not block.
+// Callers still keep ch open, so it reads only the messages that are already
+// in the buffer.
 func drainStrings(ch chan exec.StepMsg) []string {
 	var out []string
 	for {
@@ -376,11 +377,11 @@ func TestRestartAileronIfNeeded(t *testing.T) {
 	}
 }
 
-// fakeFiles builds a readFile double over an in-memory file set - the
-// injected-reader seam ReadMembership/RenderK3sConfigStep take, so these
-// tests never touch /etc. A path mapped to nil reads back as a permission
-// error (the mode-0600 config an operator placed with sudo); an unmapped
-// path reads back as not-exist.
+// fakeFiles makes a fake readFile over a set of files in memory.
+// ReadMembership and RenderK3sConfigStep take a readFile, so these tests
+// never use /etc. A path mapped to nil gives a permission error (like a mode
+// 0600 configuration from sudo). A path that is not in the map gives a
+// not-exist error.
 func fakeFiles(files map[string][]byte) func(string) ([]byte, error) {
 	return func(path string) ([]byte, error) {
 		data, ok := files[path]
@@ -394,8 +395,8 @@ func fakeFiles(files map[string][]byte) func(string) ([]byte, error) {
 	}
 }
 
-// templateConfig is the stock server.bu template: its server/cluster-init
-// hints are commented out, so it declares no membership.
+// templateConfig is the default server.bu template. Its server and
+// cluster-init lines are comments, so it declares no membership.
 const templateConfig = `# server: https://192.168.1.5:6443
 # token: MYTOKEN
 # cluster-init: true
@@ -437,9 +438,9 @@ func TestReadMembership(t *testing.T) {
 	}
 }
 
-// TestReadMembershipMissingFile covers the "nothing declared yet" case - a
-// node that hasn't rendered a k3s config at all must not read as an error,
-// since every caller would then treat it the same as a corrupt one.
+// TestReadMembershipMissingFile tests the "nothing declared yet" case. A
+// node that did not render a k3s configuration must not give an error,
+// because each caller then treats it like a damaged file.
 func TestReadMembershipMissingFile(t *testing.T) {
 	got, err := ReadMembership(fakeFiles(nil), ClusterConfigPath)
 	if err != nil {
@@ -514,9 +515,10 @@ func TestConfigIsOperatorOwned(t *testing.T) {
 			true, "cluster-init: is set",
 		},
 		{
-			// The operator declared membership in the template instead, so
-			// rendering still owns the live config - that's the whole point
-			// of that route (__LOCAL_IP__ keeps following the DHCP lease).
+			// The operator declared membership in the template, so the
+			// render still owns the live configuration. That is the purpose
+			// of this method (__LOCAL_IP__ continues to follow the DHCP
+			// lease).
 			"template declares membership too",
 			map[string][]byte{ClusterConfigPath: joining, ConfigTemplatePath: joining},
 			false, "",
@@ -545,9 +547,9 @@ func TestConfigIsOperatorOwned(t *testing.T) {
 	}
 }
 
-// TestRenderK3sConfigStepSkipsOperatorOwnedConfig is the load-bearing case
-// for joining a cluster: rendering over a hand-placed config would drop the
-// server:/token: that makes this node a cluster member at all.
+// TestRenderK3sConfigStepSkipsOperatorOwnedConfig is the most important case
+// for a join. A render over a configuration that a person put there manually
+// removes the server: and token: lines that make this node a cluster member.
 func TestRenderK3sConfigStepSkipsOperatorOwnedConfig(t *testing.T) {
 	files := map[string][]byte{
 		ClusterConfigPath:  []byte("server: https://10.0.0.5:6443\ntoken: sekrit\n"),
@@ -579,8 +581,8 @@ func TestRenderK3sConfigStepSkipsOperatorOwnedConfig(t *testing.T) {
 }
 
 // TestRenderK3sConfigStepRendersTemplate is the other side of the same
-// branch: with no operator-declared membership, placeholder substitution
-// still happens exactly as before.
+// branch. With no membership from the operator, the placeholders are
+// replaced as before.
 func TestRenderK3sConfigStepRendersTemplate(t *testing.T) {
 	files := map[string][]byte{ConfigTemplatePath: []byte(templateConfig)}
 	ch := make(chan exec.StepMsg, 16)
@@ -606,9 +608,10 @@ func TestRenderK3sConfigStepRendersTemplate(t *testing.T) {
 	}
 }
 
-// TestRenderK3sConfigStepTemplateDeclaredJoin covers the template route: an
-// operator who uncomments server:/token: in the template still gets normal
-// rendering, and the join keys ride through into the live config.
+// TestRenderK3sConfigStepTemplateDeclaredJoin tests the template method. An
+// operator who removes the comment marks from server: and token: in the
+// template still gets the usual render, and the join keys go into the live
+// configuration.
 func TestRenderK3sConfigStepTemplateDeclaredJoin(t *testing.T) {
 	tmpl := "server: https://10.0.0.5:6443\ntoken: sekrit\n" + templateConfig
 	files := map[string][]byte{
@@ -634,16 +637,17 @@ func TestRenderK3sConfigStepTemplateDeclaredJoin(t *testing.T) {
 	}
 }
 
-// TestRenderK3sConfigStepRefusesUnreadableConfig: an unreadable or malformed
-// live config is almost always one an operator wrote by hand, so overwriting
-// it would silently undo exactly the thing they set up.
+// TestRenderK3sConfigStepRefusesUnreadableConfig: an operator almost always
+// wrote a live configuration that cannot be read or parsed manually. An
+// overwrite removes what they set up, with no message.
 func TestRenderK3sConfigStepRefusesUnreadableConfig(t *testing.T) {
 	cases := []struct {
 		name string
 		live []byte
 	}{
-		// nil => the reader reports a permission error, i.e. a sudo-placed
-		// mode-0600 config the unprivileged TUI can't read.
+		// nil means that the reader reports a permission error. This is like
+		// a mode 0600 configuration from sudo, which the TUI cannot read
+		// without privilege.
 		{"unreadable", nil},
 		{"malformed", []byte("server: [unclosed\n")},
 	}
@@ -668,13 +672,14 @@ func TestRenderK3sConfigStepRefusesUnreadableConfig(t *testing.T) {
 	}
 }
 
-// TestParseMasterNodes covers what kube-ovn's masterNodes value is built
-// from. Both halves are load-bearing: the IPv4-only filter (kube-ovn.yaml
-// pins networking.stack to IPv4, and a mixed-family NODE_IPS list breaks
-// ovs-ovn), and the node names, which ApplyKubeOvnStep uses to confirm THIS
-// node registered before rendering - without that it could render
-// masterNodes without the joining node and then label it master anyway,
-// leaving an ovn-central replica that is not a raft member.
+// TestParseMasterNodes tests the source of the masterNodes value of
+// kube-ovn. Both halves are important. The first is the IPv4 filter, because
+// kube-ovn.yaml sets networking.stack to IPv4, and a NODE_IPS list with
+// mixed address families breaks ovs-ovn. The second is the node names.
+// ApplyKubeOvnStep uses them to make sure that this node registered before
+// the render. Without that, it can render masterNodes without the joining
+// node and then label that node master. That leaves an ovn-central replica
+// that is not a raft member.
 func TestParseMasterNodes(t *testing.T) {
 	const nodes = `{"items":[
 		{"metadata":{"name":"node-a"},"status":{"addresses":[
@@ -713,11 +718,10 @@ func TestParseMasterNodes(t *testing.T) {
 	}
 }
 
-// TestMasterNodesIncludes: k3s registers a node under its LOWERCASED
-// hostname, so a host whose /etc/hostname carries any uppercase would never
-// match itself with a case-sensitive compare - and ApplyKubeOvnStep would
-// then wait out its full poll and fall back to the warning path on a
-// perfectly healthy node.
+// TestMasterNodesIncludes: k3s registers a node with its hostname in
+// lowercase. A host with an uppercase letter in /etc/hostname never matches
+// itself with a case-sensitive compare. Then ApplyKubeOvnStep waits for its
+// full poll and uses the warning path on a node that is healthy.
 func TestMasterNodesIncludes(t *testing.T) {
 	m := masterNodes{Names: []string{"node-a", "node-b"}}
 	cases := []struct {

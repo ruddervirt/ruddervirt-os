@@ -27,8 +27,9 @@ jobs:
       - name: Go TUI unit tests
         run: make test-tui
 
-      # Validate that server.bu still compiles and the injected files render — this is
-      # the filesystem `make test-container` overlays. Running a binary inside it is
-      # future work that will rewire the Makefile.
+      # Make sure that server.bu still compiles and that the added files
+      # render. This is the file system that `make test-container` puts over
+      # the image. A later change to the Makefile will also run a binary in
+      # it.
       - name: Render check (server.bu -> rootfs)
         run: make test-rootfs

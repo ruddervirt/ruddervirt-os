@@ -12,37 +12,39 @@ import (
 	"ruddervirt-setup/internal/stabilizer/settings"
 )
 
-// This file ports the version-upgrade guards from stabilizer's own
-// internal/handler/upgrade.go (HandleUpgrade/preflight/checkVersionTransition/
-// classifyPins/buildUpgradePatch) so a chart-version change made through
-// ruddervirt-setup (package main's stabilizer_version_tui.go) is bound by
-// exactly the rules the cloud UI's over-the-wire upgrade RPC enforces - see
-// internal/stabilizer/settings/cli.go's header comment on why nothing
-// downstream re-checks a write to this HelmChart resource.
+// This file is a port of the version-upgrade checks from
+// internal/handler/upgrade.go of stabilizer (HandleUpgrade, preflight,
+// checkVersionTransition, classifyPins, and buildUpgradePatch). Thus a
+// chart-version change through ruddervirt-setup (stabilizer_version_tui.go
+// in package main) has exactly the same rules as the upgrade RPC of the
+// cloud UI. See the header comment of internal/stabilizer/settings/cli.go
+// for why nothing later checks a write to this HelmChart resource again.
 //
-// Deliberately narrower than the real handler in two ways, both to keep this
-// box-side tool conservative rather than reimplementing every knob:
-//   - downgrades are never requested from here (allowDowngradeRequest is
-//     always false below) - an operator who genuinely needs one coordinates
-//     with selfhosted@ruddervirt.com instead of opting in from the box.
-//   - a genuine (non-release) image-pin override always refuses the change;
-//     there is no clear_image_pins escape hatch here. Only a redundant
-//     release pin (the common case: install.sh used to write these on every
-//     install) is auto-masked, silently, same as upstream.
-//   - settings (spec.values) changes are handled entirely separately by
-//     stabilizer_settings_tui.go/stabilizerSettingsApplySteps; this file only
-//     touches spec.version (plus any masked image pins the version change
-//     requires).
+// It is narrower than the real handler in three ways, on purpose. This keeps
+// the tool on the host conservative, and it does not copy each option:
+//
+//   - It never asks for a downgrade (allowDowngradeRequest is always false
+//     below). An operator who must downgrade contacts
+//     selfhosted@ruddervirt.com and does not do it from the host.
+//   - A real image-pin override (not a release pin) always stops the
+//     change. There is no clear_image_pins option here. Only a release pin
+//     that is not necessary is masked automatically, with no message, like
+//     upstream. This is the usual case, because install.sh wrote these pins
+//     on each install in the past.
+//   - Settings changes (spec.values) are fully separate, in
+//     stabilizer_settings_tui.go and stabilizerSettingsApplySteps. This file
+//     changes only spec.version, and the masked image pins that the version
+//     change requires.
 
-// maxStabilizerChartVersionLen/stabilizerChartVersionRE mirror upgrade.go's
-// maxVersionLen/semverRE exactly: release CI publishes the chart at
-// ${git_tag#v}, so plain X.Y.Z with no leading "v", no prerelease suffix and
-// no build metadata is the only valid shape.
+// maxStabilizerChartVersionLen and stabilizerChartVersionRE are exact copies
+// of maxVersionLen and semverRE in upgrade.go of stabilizer. The release CI
+// publishes the chart at ${git_tag#v}. Thus plain X.Y.Z, with no leading
+// "v", no prerelease suffix, and no build metadata, is the only valid shape.
 const maxStabilizerChartVersionLen = 32
 
 var stabilizerChartVersionRE = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$`)
 
-// validateStabilizerTargetVersion ports validateTargetVersion.
+// validateStabilizerTargetVersion is a port of validateTargetVersion.
 func validateStabilizerTargetVersion(v string) error {
 	if len(v) > maxStabilizerChartVersionLen {
 		return fmt.Errorf("version is %d characters; chart versions are plain semver and never exceed %d", len(v), maxStabilizerChartVersionLen)
@@ -56,10 +58,10 @@ func validateStabilizerTargetVersion(v string) error {
 	return fmt.Errorf("invalid chart version %q: expected plain semver X.Y.Z with no leading \"v\", no prerelease suffix and no build metadata", v)
 }
 
-// stabilizerChartSemver is a parsed plain-semver chart version - distinct
-// from kubevirt.go's parsedSemver/parseSemver, which require a "v" prefix
-// (k3s/KubeVirt/CDI/Aileron release tags): chart versions on the HelmChart
-// resource are never "v"-prefixed.
+// stabilizerChartSemver is a parsed plain-semver chart version. It is
+// different from versions.ParseSemver, which requires a "v" prefix (for the
+// release tags of k3s, KubeVirt, CDI, and Aileron). A chart version on the
+// HelmChart resource never has a "v" prefix.
 type stabilizerChartSemver [3]int
 
 func parseStabilizerChartVersion(v string) (stabilizerChartSemver, bool) {
@@ -90,21 +92,22 @@ func compareStabilizerChartVersion(a, b stabilizerChartSemver) int {
 	return 0
 }
 
-// checkStabilizerVersionTransition ports checkVersionTransition: refuses a
-// cross-major change unconditionally, and a downgrade unless both the
-// request and the cluster's own selfUpgrade.allowDowngrade permit it. An
-// unparseable current version (empty spec.version, or a chart installed by
-// some other path) skips both checks - nothing principled to compare
-// against, and refusing would strand exactly the cluster most in need of
-// moving to a known version.
+// checkStabilizerVersionTransition is a port of checkVersionTransition. It
+// always refuses a cross-major change. It refuses a downgrade unless the
+// request and the selfUpgrade.allowDowngrade of the cluster both allow it.
+//
+// If the current version does not parse (an empty spec.version, or a chart
+// from a different install path), it skips both checks. There is nothing
+// correct to compare with. A refusal leaves the cluster that most needs a
+// known version with no way to get one.
 func checkStabilizerVersionTransition(current, target string, allowDowngradeRequest, allowDowngradeCluster bool) error {
 	cur, ok := parseStabilizerChartVersion(current)
 	if !ok {
 		return nil
 	}
-	// target was already validated by validateStabilizerTargetVersion, so
-	// this can't fail in practice - but treat a parse failure as "nothing to
-	// compare" rather than panicking on a zero value.
+	// validateStabilizerTargetVersion already validated target, so this
+	// cannot fail in practice. But treat a parse failure as "nothing to
+	// compare" and do not panic on a zero value.
 	tgt, ok := parseStabilizerChartVersion(target)
 	if !ok {
 		return nil
@@ -122,9 +125,9 @@ func checkStabilizerVersionTransition(current, target string, allowDowngradeRequ
 	return nil
 }
 
-// stabilizerPinKind distinguishes a bare image tag value from a fully
-// qualified image reference, because "is this a redundant release pin" is
-// asked differently of each - ports pinKind.
+// stabilizerPinKind separates a plain image tag value from a full image
+// reference. The check "is this a release pin that is not necessary" is
+// different for each. It is a port of pinKind.
 type stabilizerPinKind int
 
 const (
@@ -132,9 +135,10 @@ const (
 	stabilizerPinImageRef
 )
 
-// stabilizerImagePins ports imagePins verbatim - every chart value that
-// pins an image, redundant on a released chart (see upstream's own doc
-// comment on imagePins for why install.sh used to write them anyway).
+// stabilizerImagePins is an exact port of imagePins. It lists each chart
+// value that pins an image. On a released chart, these pins are not
+// necessary. The upstream doc comment of imagePins explains why install.sh
+// wrote them in the past.
 var stabilizerImagePins = []struct {
 	path []string
 	kind stabilizerPinKind
@@ -148,9 +152,8 @@ var stabilizerImagePins = []struct {
 	{[]string{"aileron", "aileronUI", "image", "tag"}, stabilizerPinTag},
 }
 
-// stabilizerIsReleasePin reports whether a pinned value is just a
-// restatement of the version the chart would have resolved on its own -
-// ports isReleasePin.
+// stabilizerIsReleasePin reports whether a pinned value only repeats the
+// version that the chart resolves by itself. It is a port of isReleasePin.
 func stabilizerIsReleasePin(kind stabilizerPinKind, value, currentVersion string) bool {
 	if currentVersion == "" {
 		return false
@@ -179,13 +182,15 @@ func lookupStabilizerPinPath(m map[string]any, path []string) (any, bool) {
 	return cur, true
 }
 
-// classifyStabilizerImagePins ports classifyPins (with clearDevPins always
-// false - see this file's header comment): for every image-pinning chart
-// value, decides whether it's a redundant release pin (mask it silently) or
-// a developer's override (refuse). The distinction matters because silently
-// masking a dev pin would move the chart and every other image while
-// leaving that one behind - a half-upgrade nobody notices until something
-// breaks strangely.
+// classifyStabilizerImagePins is a port of classifyPins, with clearDevPins
+// always false (see the header comment of this file). For each chart value
+// that pins an image, it decides between two cases. A release pin that is
+// not necessary is masked with no message. A developer override stops the
+// change.
+//
+// The difference is important. If the code masks a developer pin with no
+// message, the chart and all other images move, but that one image stays.
+// Nobody sees this half upgrade until something breaks in an unexpected way.
 func classifyStabilizerImagePins(effective map[string]any, currentVersion string) ([]string, error) {
 	var cleared []string
 	for _, pin := range stabilizerImagePins {
@@ -208,20 +213,24 @@ func classifyStabilizerImagePins(effective map[string]any, currentVersion string
 	return cleared, nil
 }
 
-// StabilizerVersionPickerOptions turns fetchAileronVersions' result (GitHub
-// release tags for ruddervirt/aileron, "v"-prefixed, newest first) into the
-// Update screen's picker options for the guarded stabilizer chart-version
-// change. Aileron's release tags and the stabilizer chart's version are kept
-// in strict lockstep by that project's CI (the stabilizer chart bundles
-// aileron as a subchart pinned to the matching version, both repos' releases
-// cut together) - so aileron's release list is exactly the set of valid
-// stabilizer spec.version targets, with no separate stabilizer release feed
-// to fetch. Filtered to versions at or above the currently declared one
-// (never offer a downgrade from here, same convention as
-// versions.k3s/versions.aileron's options funcs), displayed "v"-prefixed for
-// consistency with every other version list in this app; the "v" is
-// stripped only when building the patch (PlanStabilizerVersionUpgrade takes
-// the already-stripped value).
+// StabilizerVersionPickerOptions changes the result of fetchAileronVersions
+// (the GitHub release tags of ruddervirt/aileron, with a "v" prefix, newest
+// first) into the picker options of the Update screen for the guarded
+// stabilizer chart-version change.
+//
+// The CI of that project keeps the Aileron release tags and the stabilizer
+// chart version exactly the same. The stabilizer chart includes aileron as a
+// subchart pinned to the matching version, and both repositories release
+// together. Thus the Aileron release list is exactly the set of valid
+// stabilizer spec.version targets, and there is no separate stabilizer
+// release list to fetch.
+//
+// The list keeps only versions at or above the currently declared version,
+// so it never offers a downgrade, like the options functions of versions.k3s
+// and versions.aileron. It shows the versions with a "v" prefix, like each
+// other version list in this application. The code removes the "v" only when
+// it makes the patch (PlanStabilizerVersionUpgrade takes the value without
+// the "v").
 func StabilizerVersionPickerOptions(aileronTags []string, currentVersion string) []string {
 	var out []string
 	for _, tag := range aileronTags {
@@ -238,12 +247,11 @@ func StabilizerVersionPickerOptions(aileronTags []string, currentVersion string)
 	return out
 }
 
-// preflightStabilizerVersionUpgrade ports the parts of preflight this
-// box-side tool can check without a live NATS round-trip: self-upgrade must
-// be enabled on this cluster, no release operation may already be in
-// flight, the release must not have been installed from a local
-// spec.chartContent, and (when the running agent declares one) the
-// release's chart must match its own allowedChart.
+// preflightStabilizerVersionUpgrade is a port of the parts of preflight that
+// this tool on the host can check without a live NATS call. Self-upgrade
+// must be on for this cluster. No release operation can already be running.
+// The release must not come from a local spec.chartContent. If the running
+// agent declares an allowedChart, the chart of the release must match it.
 func preflightStabilizerVersionUpgrade(state *settings.StabilizerSettingsState) error {
 	if !state.SelfUpgradeEnabled {
 		return fmt.Errorf("self-upgrade is off on this cluster (chart value selfUpgrade.enabled). Contact selfhosted@ruddervirt.com")
@@ -261,12 +269,12 @@ func preflightStabilizerVersionUpgrade(state *settings.StabilizerSettingsState) 
 }
 
 // PlanStabilizerVersionUpgrade validates a requested chart-version change
-// end to end (preflight, target-version shape, the version-transition
-// guards, image-pin classification) and returns the merge patch to apply -
-// mirrors HandleUpgrade up to (not including) the actual cluster write and
-// the durable-record-before-patching step: the caller performs the write
-// itself via kubectl (stabilizer_version_tui.go), and there is no
-// ZoneReporter on the box side to record against.
+// from start to end: the preflight, the shape of the target version, the
+// version-transition checks, and the image-pin classification. It returns
+// the merge patch to apply. It works like HandleUpgrade, but it stops before
+// the cluster write and before the step that records the change before the
+// patch. The caller does the write with kubectl (stabilizer_version_tui.go),
+// and the host has no ZoneReporter to record to.
 func PlanStabilizerVersionUpgrade(state *settings.StabilizerSettingsState, targetVersion string) (patch []byte, clearedPins []string, err error) {
 	if err := preflightStabilizerVersionUpgrade(state); err != nil {
 		return nil, nil, err
@@ -288,10 +296,10 @@ func PlanStabilizerVersionUpgrade(state *settings.StabilizerSettingsState, targe
 
 	values := map[string]any{}
 	for _, dotted := range cleared {
-		// Mask with "", never delete - a merge-patch null on spec.values
-		// would only uncover the copy sitting in the lower-precedence
-		// spec.valuesContent. See buildUpgradePatch's own doc comment
-		// (internal/handler/upgrade.go) for the full reasoning.
+		// Mask with "", never delete. A merge-patch null on spec.values only
+		// shows the copy in spec.valuesContent, which has a lower
+		// precedence. See the doc comment of buildUpgradePatch
+		// (internal/handler/upgrade.go) for the full reason.
 		settings.SetByPath(values, dotted, "")
 	}
 	spec := map[string]any{"version": targetVersion}

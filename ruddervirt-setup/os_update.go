@@ -7,13 +7,14 @@ import (
 	"ruddervirt-setup/internal/osupdate"
 )
 
-// osUpdateAvailableMsg is a background, non-interactive check for whether
-// rpm-ostree already sees a newer deployment - purely for the Update
-// screen's "available" icon (see updateRowHasUpgrade, view.go). Unlike
-// osupdate.OSUpdateSteps (interactive-sudo RunStreamed), this must never
-// risk a password prompt fighting bubbletea's raw-terminal mode, so it uses
-// the same non-interactive/best-effort path status.go's background polls
-// use - any failure just means no icon, never a visible error.
+// osUpdateAvailableMsg is the result of a non-interactive background check:
+// does rpm-ostree already see a newer deployment? It is only for the
+// "available" icon of the Update screen (see screens.UpdateRowHasUpgrade).
+// osupdate.OSUpdateSteps uses interactive sudo through RunStreamed, but this
+// check must never cause a password prompt, because a prompt conflicts with
+// the raw terminal mode of bubbletea. Thus it uses the same non-interactive
+// path as the background polls of internal/status. Any failure only means no
+// icon, never a visible error.
 type osUpdateAvailableMsg struct {
 	available bool
 }

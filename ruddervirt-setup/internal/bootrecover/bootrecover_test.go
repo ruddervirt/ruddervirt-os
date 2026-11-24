@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// fakeFiles captures what a run of WriteAssets asked the (faked) privileged
-// write/chmod primitives to do.
+// fakeFiles records what a run of WriteAssets asked the fake privileged
+// write and chmod functions to do.
 type fakeFiles struct {
 	writes []string // paths written, in order
 	data   map[string]string
@@ -66,26 +66,29 @@ func TestWriteAssetsWritesEveryAssetWithCorrectModes(t *testing.T) {
 			t.Errorf("asset %s chmodded %o, want %o", path, m, mode)
 		}
 	}
-	// Only the script is non-default mode; everything else is the default
-	// 0644 the write primitive already produces and must not be chmodded.
+	// Only the script has a mode that is not the default. All other files
+	// have the default 0644 from the write function, and the code must not
+	// chmod them.
 	if len(f.chmods) != 1 {
 		t.Errorf("chmod called on %d files (want 1, the script only)", len(f.chmods))
 	}
 
-	// The embedded script is the real artifact, not an empty placeholder.
+	// The embedded script is the real file, not an empty placeholder.
 	if !strings.Contains(f.data["/usr/local/bin/ruddervirt-boot-recover"], "reap_corpses") {
 		t.Error("embedded recovery script looks wrong (missing reap_corpses)")
 	}
-	// Cadence guard: the reaper must sweep repeatedly through the CNI
-	// convergence window, not once at boot - corpse bursts can be born at any
-	// point in that window, not just in the first seconds. The reap call
-	// inside wait_for_cni's loop is that guarantee; assert it survived.
+	// Sweep frequency: the script must sweep again and again while the CNI
+	// becomes ready, not only one time at boot. Corpses can appear at any
+	// time in that period, not only in the first seconds. The reap call in
+	// the loop of wait_for_cni does this. Make sure that the call is still
+	// there.
 	if !strings.Contains(f.data["/usr/local/bin/ruddervirt-boot-recover"], "while :; do\n    sweep_all") {
 		t.Error("reaper is not looped inside wait_for_cni (corpse-burst regression risk)")
 	}
-	// Failed-phase cleanup guard: controller-owned pods that died with
-	// recorded exit codes (a reboot wave) must be swept too, except Job-owned
-	// ones (backoffLimit accounting resets on deletion).
+	// Failed pods: the script must also remove controller-owned pods that
+	// stopped with recorded exit codes after a reboot. It must not remove
+	// pods that a Job owns, because a deletion resets the backoffLimit
+	// count.
 	script, ok := f.data["/usr/local/bin/ruddervirt-boot-recover"]
 	if !ok {
 		t.Fatal("script not written")
@@ -93,15 +96,16 @@ func TestWriteAssetsWritesEveryAssetWithCorrectModes(t *testing.T) {
 	if !strings.Contains(script, "sweep_failed()") {
 		t.Error("script missing the failed-phase sweep")
 	}
-	// Finalization-residue guard: Succeeded pods kubelet finalized on
-	// re-adoption (reboot waves) must be swept too, same non-Job rule.
+	// Succeeded pods: the script must also remove Succeeded pods that
+	// kubelet finalized after a reboot. The same rule for Job pods applies.
 	if !strings.Contains(script, "sweep_completed()") {
 		t.Error("script missing the completed-phase sweep")
 	}
 	if !strings.Contains(script, "-'!job-name'") && !strings.Contains(script, "-l '!job-name'") {
 		t.Error("failed-phase sweep must exclude Job-owned pods")
 	}
-	// The unit must point at the exact ExecStart the script is written to.
+	// The ExecStart of the unit must be the exact path that the script is
+	// written to.
 	if !strings.Contains(strings.TrimSpace(f.data["/etc/systemd/system/ruddervirt-boot-recover.service"]), "ExecStart=/usr/local/bin/ruddervirt-boot-recover") {
 		t.Error("unit ExecStart does not match script path")
 	}
@@ -109,9 +113,9 @@ func TestWriteAssetsWritesEveryAssetWithCorrectModes(t *testing.T) {
 		t.Error("kubelet config missing shutdownGracePeriod 120s")
 	}
 
-	// Restart-sweep coverage: the timer must exist, fire on a schedule, and
-	// invoke the script in --reap-only mode (the oneshot alone can't cover
-	// k3s/containerd restarts that happen after it converges).
+	// Restart sweeps: the timer must exist, run on a schedule, and run the
+	// script in --reap-only mode. The boot unit alone cannot handle k3s or
+	// containerd restarts after the cluster is ready.
 	timer, ok := f.data["/etc/systemd/system/ruddervirt-boot-recover.timer"]
 	if !ok {
 		t.Fatal("timer unit not written")
@@ -151,16 +155,17 @@ func TestRecoveryScriptIsValidBashHeader(t *testing.T) {
 	}
 }
 
-// TestRecoveryScriptRunsUnderSetU executes the embedded script under `bash -u`
-// with a stub kubectl (API up, no corpses, configurable CNI readiness) and
-// asserts both convergence paths. Regression coverage for two field bugs:
+// TestRecoveryScriptRunsUnderSetU runs the embedded script under `bash -u`
+// with a fake kubectl. The API is up, there are no corpses, and the CNI
+// readiness is configurable. The test makes sure that both ready paths work.
+// It covers two bugs that occurred on real hosts:
 //
-//   - `local name` without `=` leaves the variable UNSET in function scope, so
-//     `set -u` aborts the script the first time it is read ("unbound
-//     variable"); done_workloads must be seeded with "".
-//   - convergence was checked via word count (`set -- $done_workloads`), but
-//     each workload id is "kind selector" (two words), so $#==N never held
-//     and the wait always burned the full CNI_DEADLINE before failing.
+//   - `local name` without `=` leaves the variable unset in the function.
+//     `set -u` then stops the script the first time that the variable is
+//     read ("unbound variable"). Thus done_workloads must start as "".
+//   - The ready check counted words (`set -- $done_workloads`). Each
+//     workload ID is "kind selector", which is two words, so $#==N was
+//     never true. The wait always used all of CNI_DEADLINE and then failed.
 func TestRecoveryScriptRunsUnderSetU(t *testing.T) {
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -179,8 +184,8 @@ esac
 `), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// No-op sleep so the deadline-bounded convergence polls don't stall the
-	// test (the deadline check still terminates the loop).
+	// The sleep does nothing, so the polls with a deadline do not slow down
+	// the test. The deadline check still ends the loop.
 	if err := os.WriteFile(filepath.Join(dir, "sleep"), []byte(`#!/bin/bash
 exit 0
 `), 0o755); err != nil {

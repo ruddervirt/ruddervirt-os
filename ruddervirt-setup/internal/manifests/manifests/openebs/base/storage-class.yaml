@@ -1,8 +1,9 @@
-# References the thin-pool volume group ruddervirt-setup/storage.go's
-# prepareOpenEBSDevice creates (pvcreate + vgcreate + lvcreate --type
-# thin-pool) before this gets applied. Thin-provisioned volumes are what
-# make CSI snapshots practical here - thick LVM snapshots need space
-# reserved up front per snapshot and don't scale past a handful.
+# This uses the thin-pool volume group that prepareOpenEBSDevice in
+# internal/storage/storage.go creates (pvcreate, vgcreate, and lvcreate
+# --type thin-pool) before this file is applied. Thin-provisioned volumes
+# make CSI snapshots practical here. Thick LVM snapshots need space reserved
+# for each snapshot at the start, and do not work for more than a few
+# snapshots.
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:

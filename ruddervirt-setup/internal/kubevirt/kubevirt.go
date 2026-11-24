@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package kubevirt holds KubeVirt/CDI-specific logic: manifest download,
-// marker tracking, and CRD-presence validation. Generic semver/version
-// helpers live in internal/versions instead.
+// Package kubevirt holds the logic for KubeVirt and CDI: the manifest
+// download, the marker files, and the check that the manifests define the
+// required CRDs. The general version functions are in internal/versions.
 package kubevirt
 
 import (
@@ -16,28 +16,30 @@ import (
 	"ruddervirt-setup/internal/marker"
 )
 
-// kubevirtManifestMarkerPath/cdiManifestMarkerPath record which
-// KubeVirt/CDI versions were last downloaded to /etc/ruddervirt/manifests/,
-// so DownloadKubeVirtCDIManifestsStep can skip a redundant re-download.
+// kubevirtManifestMarkerPath and cdiManifestMarkerPath record the KubeVirt
+// and CDI versions that were last downloaded to /etc/ruddervirt/manifests/.
+// DownloadKubeVirtCDIManifestsStep uses them to skip a download that is not
+// necessary.
 const (
 	kubevirtManifestMarkerPath = "/var/lib/ruddervirt/kubevirt-manifest.applied"
 	cdiManifestMarkerPath      = "/var/lib/ruddervirt/cdi-manifest.applied"
 )
 
-// kubevirtClusterMarkerPath/cdiClusterMarkerPath record which KubeVirt/CDI
-// versions were last kubectl-applied to the live cluster - distinct from the
-// download markers above, which only track what's on disk. Lets
-// internal/k3s.PrepareK3sStep skip a redundant re-apply (and the Aileron
-// restart that must follow a real one) when the desired version was already
-// applied.
+// kubevirtClusterMarkerPath and cdiClusterMarkerPath record the KubeVirt and
+// CDI versions that kubectl last applied to the live cluster. The download
+// markers above are different: they record only the files on disk. With
+// these markers, internal/k3s.PrepareK3sStep can skip an apply of a version
+// that is already applied. It also skips the Aileron restart that must
+// follow a real apply.
 const (
 	kubevirtClusterMarkerPath = "/var/lib/ruddervirt/kubevirt-cr.applied"
 	cdiClusterMarkerPath      = "/var/lib/ruddervirt/cdi-cr.applied"
 )
 
-// kubevirtCDIManifestFiles lists every file DownloadKubeVirtCDIManifestsStep
-// writes into manifestDir - shared with the skip-check so a manually
-// deleted file forces a re-download instead of trusting a stale marker.
+// kubevirtCDIManifestFiles lists each file that
+// DownloadKubeVirtCDIManifestsStep writes into manifestDir. The skip check
+// uses the same list. Thus, if a person deletes a file, the step downloads
+// again and does not trust an old marker.
 var kubevirtCDIManifestFiles = []string{
 	"kubevirt-operator.yaml",
 	"kubevirt-cr.yaml",
@@ -45,10 +47,10 @@ var kubevirtCDIManifestFiles = []string{
 	"cdi-cr.yaml",
 }
 
-// CDIInstallSpec describes the operator manifest that owns each required
-// CRD and the custom resource that must only be applied after that CRD has
-// reached the Established condition. Exported for internal/k3s's post-CNI
-// orchestration, which ranges over CDIInstallSpecs to apply each in turn.
+// CDIInstallSpec gives the operator manifest that owns each required CRD,
+// and the custom resource to apply after that CRD has the Established
+// condition. It is exported for the post-CNI steps in internal/k3s, which
+// apply each entry of CDIInstallSpecs in turn.
 type CDIInstallSpec struct {
 	DisplayName            string
 	OperatorManifest       string
@@ -79,8 +81,9 @@ func appliedCDIManifestVersion() (string, error) {
 	return marker.Read(cdiManifestMarkerPath)
 }
 
-// markKubeVirtManifestApplied/markCDIManifestApplied write via write, the
-// caller's privileged file-write primitive (internal/config.WritePrivileged).
+// markKubeVirtManifestApplied and markCDIManifestApplied write with write,
+// the privileged file-write function of the caller
+// (internal/config.WritePrivileged).
 func markKubeVirtManifestApplied(write func(path string, data []byte) error, version string) error {
 	return marker.Write(write, kubevirtManifestMarkerPath, version)
 }
@@ -89,11 +92,11 @@ func markCDIManifestApplied(write func(path string, data []byte) error, version 
 	return marker.Write(write, cdiManifestMarkerPath, version)
 }
 
-// KubeVirtClusterApplySatisfied/CDIClusterApplySatisfied report whether the
-// KubeVirt/CDI operator+CR were already kubectl-applied to the cluster at the
-// desired version - a simple marker-version comparison, same idiom as
-// kubevirtCDIManifestsSatisfied's download check, with no live-cluster drift
-// detection.
+// KubeVirtClusterApplySatisfied and CDIClusterApplySatisfied report whether
+// kubectl already applied the KubeVirt or CDI operator and CR to the cluster
+// at the desired version. They only compare the marker version, like the
+// download check in kubevirtCDIManifestsSatisfied. They do not look for
+// changes on the live cluster.
 func KubeVirtClusterApplySatisfied(kubevirtVersion string) bool {
 	v, err := marker.Read(kubevirtClusterMarkerPath)
 	return err == nil && v == kubevirtVersion
@@ -104,9 +107,9 @@ func CDIClusterApplySatisfied(cdiVersion string) bool {
 	return err == nil && v == cdiVersion
 }
 
-// MarkKubeVirtClusterApplied/MarkCDIClusterApplied record that version was
-// just successfully kubectl-applied to the cluster. Exported for
-// internal/k3s.PrepareK3sStep, which owns the actual kubectl apply calls.
+// MarkKubeVirtClusterApplied and MarkCDIClusterApplied record that kubectl
+// applied version to the cluster with success. They are exported for
+// internal/k3s.PrepareK3sStep, which runs the kubectl apply calls.
 func MarkKubeVirtClusterApplied(write func(path string, data []byte) error, version string) error {
 	return marker.Write(write, kubevirtClusterMarkerPath, version)
 }
@@ -115,7 +118,7 @@ func MarkCDIClusterApplied(write func(path string, data []byte) error, version s
 	return marker.Write(write, cdiClusterMarkerPath, version)
 }
 
-// kubevirtCDIManifestsPresent reports whether every file in
+// kubevirtCDIManifestsPresent reports whether each file in
 // kubevirtCDIManifestFiles still exists under manifestDir.
 func kubevirtCDIManifestsPresent(manifestDir string) bool {
 	for _, name := range kubevirtCDIManifestFiles {
@@ -126,10 +129,11 @@ func kubevirtCDIManifestsPresent(manifestDir string) bool {
 	return true
 }
 
-// manifestDefinesCRD verifies that an upstream operator manifest still embeds
-// the CRD the TUI relies on it to install. Release asset layouts can change;
-// rejecting an unexpected manifest here is safer than marking the download as
-// complete and failing later when its custom resource is applied.
+// manifestDefinesCRD makes sure that an upstream operator manifest still
+// contains the CRD that the TUI expects it to install. The layout of release
+// files can change. It is safer to reject an unexpected manifest here than
+// to mark the download as complete and fail later, when the custom resource
+// is applied.
 func manifestDefinesCRD(path, crdName string) (bool, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -157,10 +161,10 @@ func manifestDefinesCRD(path, crdName string) (bool, error) {
 	}
 }
 
-// kubevirtCDIManifestsSatisfied is the check shared by
-// DownloadKubeVirtCDIManifestsStep's skip-logic and PlanKubeVirtCDIDownload:
-// the applied-version markers must match the desired versions and the
-// manifest files must still be present.
+// kubevirtCDIManifestsSatisfied is the check that the skip logic of
+// DownloadKubeVirtCDIManifestsStep and PlanKubeVirtCDIDownload use. The
+// version markers must match the desired versions, and the manifest files
+// must still exist.
 func kubevirtCDIManifestsSatisfied(manifestDir, kubevirtVersion, cdiVersion string) bool {
 	kv, err := appliedKubeVirtManifestVersion()
 	if err != nil || kv != kubevirtVersion {
@@ -173,8 +177,9 @@ func kubevirtCDIManifestsSatisfied(manifestDir, kubevirtVersion, cdiVersion stri
 	return kubevirtCDIManifestsPresent(manifestDir)
 }
 
-// PlanKubeVirtCDIDownload previews DownloadKubeVirtCDIManifestsStep.
-// kubevirtVersion/cdiVersion are already resolved (configured-or-default).
+// PlanKubeVirtCDIDownload shows a preview of
+// DownloadKubeVirtCDIManifestsStep. kubevirtVersion and cdiVersion are
+// already resolved (the configured value or the default).
 func PlanKubeVirtCDIDownload(kubevirtVersion, cdiVersion string) string {
 	const manifestDir = "/etc/ruddervirt/manifests/"
 	if kubevirtCDIManifestsSatisfied(manifestDir, kubevirtVersion, cdiVersion) {
@@ -183,15 +188,15 @@ func PlanKubeVirtCDIDownload(kubevirtVersion, cdiVersion string) string {
 	return fmt.Sprintf("will download KubeVirt %s / CDI %s manifests", kubevirtVersion, cdiVersion)
 }
 
-// DownloadKubeVirtCDIManifestsStep re-downloads the upstream KubeVirt/CDI
-// manifests for the versions configured in Settings, overwriting whatever
-// is under /etc/ruddervirt/manifests/, unless kubevirtCDIManifestsSatisfied
-// reports the desired versions are already present.
+// DownloadKubeVirtCDIManifestsStep downloads the upstream KubeVirt and CDI
+// manifests for the versions in Settings again. It replaces the files under
+// /etc/ruddervirt/manifests/. If kubevirtCDIManifestsSatisfied reports that
+// the desired versions are already there, the step does nothing.
 //
-// kubevirtVersion/cdiVersion are already resolved (configured-or-default).
-// ch/wrap/download/write are the caller's step-output channel and
-// privileged download/write primitives (internal/config.WritePrivileged),
-// since this package has no access to package main.
+// kubevirtVersion and cdiVersion are already resolved (the configured value
+// or the default). ch, wrap, download, and write are the step-output channel
+// and the privileged download and write functions of the caller
+// (internal/config.WritePrivileged). This package cannot use package main.
 func DownloadKubeVirtCDIManifestsStep(
 	kubevirtVersion, cdiVersion string,
 	ch chan<- exec.StepMsg,
@@ -242,8 +247,8 @@ func DownloadKubeVirtCDIManifestsStep(
 		}
 	}
 
-	// Only mark applied once every file above actually landed - a mid-loop
-	// failure must never mark a partial download as "applied".
+	// Mark the version as applied only after all files above are written. A
+	// failure in the loop must never mark a partial download as "applied".
 	if err := markKubeVirtManifestApplied(write, kubevirtVersion); err != nil {
 		return err
 	}

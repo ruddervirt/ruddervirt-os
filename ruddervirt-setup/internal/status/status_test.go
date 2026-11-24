@@ -103,11 +103,11 @@ func TestFetchServiceStatuses(t *testing.T) {
 		}
 	})
 
-	// Regression: leftover Failed/NodeShutdown pods from a graceful reboot
-	// pin a DaemonSet's .status.numberAvailable at 0 forever, so the home
-	// screen must never grade kube-ovn with `rollout status` - see the
-	// probe's comment in status.go. A runner that fails every rollout call
-	// but passes the pod waits stands in for exactly that cluster.
+	// Regression: Failed/NodeShutdown pods that stay after a graceful reboot
+	// keep the .status.numberAvailable of a DaemonSet at 0 forever. Thus the
+	// home screen must never grade kube-ovn with `rollout status` (see the
+	// comment of the probe in status.go). The runner here fails each rollout
+	// call but passes the pod waits, so it acts like that cluster.
 	t.Run("kube-ovn reads ready after a reboot leaves stale pods behind", func(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			if exectest.CmdContains(name, args, "rollout", "status") {
@@ -272,10 +272,11 @@ func TestLonghornCapacity(t *testing.T) {
 
 func TestOpenebsVGCapacity(t *testing.T) {
 	t.Run("brand new pool with no data written reports fully free, not fully used", func(t *testing.T) {
-		// prepareOpenEBSDevice allocates the thin pool as 95%VG up front, so
-		// vg_free/vg_size would read ~5% free on a new install regardless of
-		// actual data written - the bug this test guards against.
-		// data_percent should drive the free/used split instead.
+		// prepareOpenEBSDevice allocates 95% of the VG to the thin pool at
+		// the start. Thus vg_free and vg_size show about 5% free on a new
+		// install, for any amount of data written. That was the bug that
+		// this test prevents. data_percent must give the free and used
+		// split.
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			if exectest.CmdContains(name, args, "lvs", storage.OpenebsVGName+"/"+storage.OpenebsThinPoolLV) {
 				return exectest.Outcome{Out: []byte("  214748364800  0.00\n")}

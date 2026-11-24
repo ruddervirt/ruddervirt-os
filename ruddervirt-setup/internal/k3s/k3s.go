@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package k3s holds k3s install/config logic and its post-CNI
-// orchestration (storage/kubevirt/aileron, once kube-ovn is healthy).
+// Package k3s holds the k3s install and configuration logic. It also holds
+// the steps after the CNI is healthy: storage, KubeVirt, and Aileron, after
+// kube-ovn is ready.
 //
-// Exported functions take ch/wrap/write (and, for PrepareK3sStep,
-// stabilizerPresent/applyAileronFn) as parameters instead of reaching for
-// package main directly, since this package has no access to it - callers
-// inject them, same pattern as internal/storage and internal/manifests.
-// Package main keeps thin adapters matching installStep{run, plan} - see
-// k3s_bridge.go.
+// The exported functions take ch, wrap, and write as parameters.
+// PrepareK3sStep also takes stabilizerPresent and applyAileronFn. This
+// package cannot use package main, so callers give these values, like for
+// internal/storage and internal/manifests. Package main has small adapters
+// with the installStep{run, plan} shape (see k3s_bridge.go).
 package k3s
 
 import (
@@ -59,9 +59,10 @@ func ParseK3sVersion(v string) (parsedK3sVersion, bool) {
 	return p, true
 }
 
-// CompareK3sVersions returns >0 if a > b, 0 if equal, <0 if a < b (ok is
-// false if either doesn't match k3s's vMAJOR.MINOR.PATCH[-rcN]+k3sBUILD tag
-// format). A release candidate always sorts below its final release.
+// CompareK3sVersions returns a positive number if a > b, 0 if a == b, and a
+// negative number if a < b. ok is false if a or b does not match the k3s tag
+// format vMAJOR.MINOR.PATCH[-rcN]+k3sBUILD. A release candidate always sorts
+// before its final release.
 func CompareK3sVersions(a, b string) (int, bool) {
 	pa, ok := ParseK3sVersion(a)
 	if !ok {
@@ -95,8 +96,8 @@ func CompareK3sVersions(a, b string) (int, bool) {
 	return 0, true
 }
 
-// FetchK3sVersions lists k3s release tags from GitHub, newest first, for
-// the Settings screen's version picker.
+// FetchK3sVersions lists the k3s release tags from GitHub, newest first, for
+// the version picker of the Settings screen.
 func FetchK3sVersions() ([]string, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, "https://api.github.com/repos/k3s-io/k3s/releases", nil)
@@ -128,7 +129,7 @@ func FetchK3sVersions() ([]string, error) {
 		if r.Draft || r.TagName == "" {
 			continue
 		}
-		// k3s release candidates are never appropriate to offer here.
+		// Never offer k3s release candidates here.
 		if p, ok := ParseK3sVersion(r.TagName); ok && p.hasRC {
 			continue
 		}
@@ -138,8 +139,9 @@ func FetchK3sVersions() ([]string, error) {
 		return nil, fmt.Errorf("no k3s releases found")
 	}
 
-	// GitHub returns releases in publish-date order, interleaving k3s's
-	// parallel minor branches - re-sort newest-first for a sane picker order.
+	// GitHub returns releases in order of publish date, so the parallel
+	// minor branches of k3s are mixed. Sort newest first again, so the
+	// picker has a clear order.
 	sort.SliceStable(versions, func(i, j int) bool {
 		cmp, ok := CompareK3sVersions(versions[i], versions[j])
 		if !ok {
@@ -151,13 +153,13 @@ func FetchK3sVersions() ([]string, error) {
 	return versions, nil
 }
 
-// installedK3sVersionPattern pulls the version token out of `k3s
-// --version`'s first line, e.g. "k3s version v1.34.5+k3s1 (abcdef12)".
+// installedK3sVersionPattern gets the version token from the first line of
+// `k3s --version`, for example "k3s version v1.34.5+k3s1 (abcdef12)".
 var installedK3sVersionPattern = regexp.MustCompile(`k3s version (\S+)`)
 
-// parseInstalledK3sVersionOutput extracts and validates the version token
-// from k3s --version's output - split out from InstalledK3sVersion so it's
-// unit-testable without shelling out.
+// parseInstalledK3sVersionOutput gets the version token from the output of
+// k3s --version and makes sure that it is valid. It is separate from
+// InstalledK3sVersion, so unit tests do not need to run a command.
 func parseInstalledK3sVersionOutput(out string) (string, bool) {
 	m := installedK3sVersionPattern.FindStringSubmatch(out)
 	if m == nil {
@@ -169,13 +171,16 @@ func parseInstalledK3sVersionOutput(out string) (string, bool) {
 	return m[1], true
 }
 
-// InstalledK3sVersion reports the version of the k3s binary currently at
-// /usr/local/bin/k3s, if any. Deliberately does NOT use RunPrivileged: this
-// may run before the operator confirms Apply, so it must never risk a sudo
-// prompt fighting bubbletea's raw-terminal mode. ok is false if the binary
-// is missing, fails to run, times out, or its output doesn't parse -
-// callers treat that as "can't confirm it's already right." Exported:
-// package main's hostnameLocked (hostname.go) depends on this.
+// InstalledK3sVersion reports the version of the k3s binary at
+// /usr/local/bin/k3s, if there is one.
+//
+// It does not use RunPrivileged, on purpose. It can run before the operator
+// confirms Apply, so it must never cause a sudo prompt, because a prompt
+// conflicts with the raw terminal mode of bubbletea. ok is false if the
+// binary is missing, does not run, times out, or gives output that does not
+// parse. Callers treat that as "cannot confirm that it is already correct".
+// It is exported, because hostnameLocked in hostname.go of package main uses
+// it.
 func InstalledK3sVersion() (string, bool) {
 	const binPath = "/usr/local/bin/k3s"
 	if _, err := os.Stat(binPath); err != nil {
@@ -190,10 +195,10 @@ func InstalledK3sVersion() (string, bool) {
 	return parseInstalledK3sVersionOutput(string(out))
 }
 
-// InstallK3sStep downloads the configured k3s binary version and
-// overwrites /usr/local/bin/k3s, unless that version is already installed
-// (see InstalledK3sVersion). version is already resolved
-// (configured-or-default) - see package main's installK3sStep adapter.
+// InstallK3sStep downloads the configured k3s binary version and replaces
+// /usr/local/bin/k3s. If that version is already installed, it does nothing
+// (see InstalledK3sVersion). version is already resolved (the configured
+// value or the default). See the installK3sStep adapter in package main.
 func InstallK3sStep(version string, ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg) error {
 	const destPath = "/usr/local/bin/k3s"
 
@@ -216,13 +221,12 @@ func InstallK3sStep(version string, ch chan<- exec.StepMsg, wrap func(line strin
 	return nil
 }
 
-// DownloadFile downloads url to destPath, overwriting it. Exported:
-// package main's selfupdate flow (update.go) reuses this for its own
-// checksum-verified download.
+// DownloadFile downloads url to destPath and replaces it. It is exported,
+// because internal/selfupdate uses it for its download with a checksum.
 //
-// Runs under exec.StepContext, so an aborted pipeline stops the transfer
-// mid-stream (callers download to a temp path and only mv it into place on
-// success, so an aborted download never leaves a partial binary behind).
+// It runs under exec.StepContext, so an aborted pipeline stops the transfer.
+// Callers download to a temporary path and move the file into place only on
+// success. Thus an aborted download never leaves a partial binary.
 func DownloadFile(url, destPath string) error {
 	req, err := http.NewRequestWithContext(exec.StepContext(), http.MethodGet, url, nil)
 	if err != nil {
@@ -250,14 +254,16 @@ func DownloadFile(url, destPath string) error {
 	return err
 }
 
-// DownloadToPrivilegedPath downloads url to a local tmp file, chmods it to
-// mode, then moves it into destPath via exec.RunPrivileged, for
-// destinations under a root-owned directory the TUI's user can't write to
-// directly. Safe only because installSteps run strictly sequentially (see
-// launchStep/Update's stepDoneMsg handling) and destPath basenames never
-// collide across concurrent calls; switch to os.CreateTemp if either
-// changes. Exported: package main's kubevirt_bridge.go passes this to
-// internal/kubevirt.
+// DownloadToPrivilegedPath downloads url to a local temporary file, sets its
+// mode to mode, and moves it to destPath with exec.RunPrivileged. It is for
+// paths in a directory that root owns and that the user of the TUI cannot
+// write to.
+//
+// It is safe only because the install steps run one after the other (see the
+// stepDoneMsg handling in launchStep and Update), and the base names of
+// destPath are never the same in parallel calls. If either of these changes,
+// use os.CreateTemp. It is exported, because kubevirt_bridge.go in package
+// main gives it to internal/kubevirt.
 func DownloadToPrivilegedPath(url, destPath string, mode os.FileMode) error {
 	tmpPath := filepath.Join(os.TempDir(), filepath.Base(destPath))
 	if err := DownloadFile(url, tmpPath); err != nil {
@@ -266,9 +272,9 @@ func DownloadToPrivilegedPath(url, destPath string, mode os.FileMode) error {
 	if err := os.Chmod(tmpPath, mode); err != nil {
 		return err
 	}
-	// mkdir -p first: destPath's parent isn't guaranteed to exist (nothing
-	// provisions it via Ignition - see server.bu), same as
-	// internal/config.WritePrivileged.
+	// Run mkdir -p first, because the parent of destPath possibly does not
+	// exist. Ignition does not create it (see server.bu).
+	// internal/config.WritePrivileged does the same.
 	if out, err := exec.RunPrivileged("/usr/bin/mkdir", "-p", filepath.Dir(destPath)).CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
 	}
@@ -278,11 +284,12 @@ func DownloadToPrivilegedPath(url, destPath string, mode os.FileMode) error {
 	return nil
 }
 
-// PollUntil emits a single "<msg>..." line (via wrap), then silently
-// retries check (sleeping interval between attempts, up to attempts times)
-// until it returns true. Exported: used directly by package main's
-// stabilizer_settings_tui.go, and indirectly (via WaitForHelmInstallJob
-// below) by internal/aileron and internal/stabilizer.
+// PollUntil sends one "<msg>..." line through wrap. Then it calls check
+// again and again, with interval between the tries and attempts tries at
+// most, until check returns true. It shows no more output during the tries.
+// It is exported, because stabilizer_settings_tui.go in package main uses it
+// directly. internal/aileron and internal/stabilizer use it through
+// WaitForHelmInstallJob below.
 func PollUntil(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, msg string, attempts int, interval time.Duration, check func() bool) error {
 	ch <- wrap(msg + "...")
 	for i := 0; i < attempts; i++ {
@@ -296,16 +303,16 @@ func PollUntil(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, msg 
 	return fmt.Errorf("timed out %s", msg)
 }
 
-// WaitForHelmInstallJob polls (via PollUntil, 60 attempts 5s apart) until
-// jobNamespace/jobName exists, then waits up to 600s for condition=complete
-// - shared, byte-identically, by internal/aileron's ApplyAileron and
-// internal/stabilizer's applyStabilizer (internal/manifests.RenderAndApply
-// is the render/apply half both also share). componentLabel names the
-// component for the progress messages.
+// WaitForHelmInstallJob polls with PollUntil (60 tries, 5 seconds apart)
+// until jobNamespace/jobName exists. Then it waits up to 600 seconds for
+// condition=complete. ApplyAileron in internal/aileron and applyStabilizer
+// in internal/stabilizer use it with the same bytes. Both also use
+// internal/manifests.RenderAndApply for the render and apply half.
+// componentLabel names the component in the progress messages.
 //
-// Lives here, not internal/manifests, because it needs PollUntil, and
-// internal/manifests importing internal/k3s back would be a cycle
-// (internal/k3s already imports internal/manifests).
+// It is here and not in internal/manifests, because it needs PollUntil.
+// internal/k3s already imports internal/manifests, so an import in the other
+// direction makes a cycle.
 func WaitForHelmInstallJob(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, kubectlBin, jobNamespace, jobName, componentLabel string) error {
 	if err := PollUntil(ch, wrap, fmt.Sprintf("Waiting for the %s helm-install job", componentLabel), 60, 5*time.Second, func() bool {
 		return exec.RunPrivileged(kubectlBin, "-n", jobNamespace, "get", jobName).Run() == nil
@@ -316,8 +323,8 @@ func WaitForHelmInstallJob(ch chan<- exec.StepMsg, wrap func(line string) exec.S
 	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", jobNamespace, "wait", "--for=condition=complete", jobName, "--timeout=600s")
 }
 
-// derivePodGateway returns the first usable address in podCIDR (its network
-// address + 1), matching what the old prepare-k3s.sh derived by hand.
+// derivePodGateway returns the first usable address in podCIDR, which is its
+// network address + 1.
 func derivePodGateway(podCIDR string) (string, error) {
 	ip, _, err := net.ParseCIDR(podCIDR)
 	if err != nil {
@@ -333,9 +340,9 @@ func derivePodGateway(podCIDR string) (string, error) {
 	return net.IPv4(ip4[0], ip4[1], ip4[2], ip4[3]+1).String(), nil
 }
 
-// deriveClusterDNS returns svcCIDR's network address + 10 (k3s's
-// convention for cluster-dns), via a real CIDR parse rather than
-// render-k3s-config.sh's "must be exactly /16" string-splitting.
+// deriveClusterDNS returns the network address of svcCIDR + 10, which is the
+// k3s convention for cluster-dns. It parses the CIDR, so it works for any
+// prefix length, not only /16.
 func deriveClusterDNS(svcCIDR string) (string, error) {
 	ip, _, err := net.ParseCIDR(svcCIDR)
 	if err != nil {
@@ -352,41 +359,45 @@ func deriveClusterDNS(svcCIDR string) (string, error) {
 }
 
 const (
-	// ClusterConfigPath is the file k3s reads at startup: the one
-	// RenderK3sConfigStep writes, and the one an operator joining an existing
-	// cluster places by hand. ConfigTemplatePath is the Ignition-provisioned
-	// template RenderK3sConfigStep renders from (see server.bu).
+	// ClusterConfigPath is the file that k3s reads at startup.
+	// RenderK3sConfigStep writes it, and an operator who joins an existing
+	// cluster puts it there manually. ConfigTemplatePath is the template
+	// that Ignition writes and that RenderK3sConfigStep renders from (see
+	// server.bu).
 	ClusterConfigPath  = "/etc/rancher/k3s/config.yaml"
 	ConfigTemplatePath = "/etc/ruddervirt/k3s-config.yaml"
 )
 
-// Membership is how a node relates to a cluster, as declared by a k3s config
-// file. Only these two keys matter here; k3s's many others are ignored.
+// Membership is the relation of a node to a cluster, as a k3s configuration
+// file declares it. Only these two keys are important here. The code ignores
+// the many other keys of k3s.
 //
-// There is deliberately no equivalent in config.Config: a join token is a
-// secret, and Config never holds one (see StabilizerConfig's doc comment).
-// The k3s config file is also the only thing k3s itself consults, so reading
-// it keeps "what this node will do" in exactly one place.
+// config.Config has no field like this, on purpose. A join token is a
+// secret, and Config never holds a secret (see the doc comment of
+// StabilizerConfig). The k3s configuration file is also the only file that
+// k3s reads. Thus "what this node will do" is in one place only.
 type Membership struct {
-	// JoinServer is k3s's `server:` key - a non-empty value means this node
-	// joins an existing cluster rather than bootstrapping its own.
+	// JoinServer is the `server:` key of k3s. A value that is not empty
+	// means that this node joins an existing cluster and does not start its
+	// own.
 	JoinServer string `yaml:"server"`
-	// ClusterInit is k3s's `cluster-init:` key - bootstraps a joinable
-	// (embedded-etcd) cluster instead of the default single-node SQLite
-	// datastore. A cluster is only joinable if its first node set this.
+	// ClusterInit is the `cluster-init:` key of k3s. It starts a cluster
+	// with embedded etcd, which other nodes can join, and not the default
+	// single-node SQLite datastore. Other nodes can join a cluster only if
+	// its first node set this key.
 	ClusterInit bool `yaml:"cluster-init"`
 }
 
-// Declared reports whether this Membership says anything about cluster
-// membership at all. False for the stock template, whose server/cluster-init
-// hints are commented out.
+// Declared reports whether this Membership declares anything about cluster
+// membership. It is false for the default template, because its server and
+// cluster-init lines are comments.
 func (m Membership) Declared() bool { return m.JoinServer != "" || m.ClusterInit }
 
-// ReadMembership parses path's k3s config for the membership keys. readFile
-// is injected (same reasoning as RenderK3sConfigStep's write) so Step.Run
-// callers can pass exec.ReadFilePrivileged while Step.Plan callers pass plain
-// os.ReadFile. A missing file is not an error - it just means nothing is
-// declared yet.
+// ReadMembership reads the membership keys from the k3s configuration file
+// at path. readFile comes from the caller, for the same reason as the write
+// of RenderK3sConfigStep. Step.Run callers give exec.ReadFilePrivileged, and
+// Step.Plan callers give plain os.ReadFile. A missing file is not an error.
+// It means that nothing is declared yet.
 func ReadMembership(readFile func(path string) ([]byte, error), path string) (Membership, error) {
 	data, err := readFile(path)
 	if err != nil {
@@ -396,9 +407,9 @@ func ReadMembership(readFile func(path string) ([]byte, error), path string) (Me
 		return Membership{}, err
 	}
 	var m Membership
-	// yaml.v3 ignores unknown keys by default, so the template's
-	// __LOCAL_IP__ placeholders (plain scalars) parse fine and every other
-	// k3s key is skipped.
+	// yaml.v3 ignores unknown keys by default. Thus the __LOCAL_IP__
+	// placeholders of the template (plain scalars) parse with no problem,
+	// and the code skips all other k3s keys.
 	if err := yaml.Unmarshal(data, &m); err != nil {
 		return Membership{}, fmt.Errorf("parsing %s: %w", path, err)
 	}
@@ -406,12 +417,15 @@ func ReadMembership(readFile func(path string) ([]byte, error), path string) (Me
 	return m, nil
 }
 
-// NodeMembership reports the membership the next k3s start will use: what the
-// live config declares, or - when it declares nothing - what the template
-// RenderK3sConfigStep is about to render from declares. Any read/parse error
-// is reported as "nothing declared", which is the status quo behaviour
-// (bootstrap a new single-node cluster); callers that need to tell a
-// corrupt/unreadable config apart from an absent one use ReadMembership.
+// NodeMembership reports the membership that the next k3s start uses. That
+// is what the live configuration declares. If the live configuration
+// declares nothing, it is what the template declares, which
+// RenderK3sConfigStep renders from next.
+//
+// Any read or parse error counts as "nothing declared", which is the current
+// behavior (start a new single-node cluster). A caller that must tell a
+// damaged or unreadable configuration apart from a missing one uses
+// ReadMembership.
 func NodeMembership(readFile func(path string) ([]byte, error)) Membership {
 	if m, err := ReadMembership(readFile, ClusterConfigPath); err == nil && m.Declared() {
 		return m
@@ -423,19 +437,20 @@ func NodeMembership(readFile func(path string) ([]byte, error)) Membership {
 	return m
 }
 
-// ConfigIsOperatorOwned reports whether the live k3s config is the
-// operator's to manage rather than RenderK3sConfigStep's, plus a short reason
-// for the progress log. True when the live config declares cluster membership
-// that the template does not: rendering over it would drop the
-// server:/token: (or cluster-init:) that makes the node a cluster member at
-// all, which is the whole point of placing it by hand.
+// ConfigIsOperatorOwned reports whether the operator manages the live k3s
+// configuration, and not RenderK3sConfigStep. It also returns a short reason
+// for the progress log. It is true when the live configuration declares a
+// cluster membership that the template does not. A render over that file
+// removes the server: and token: lines (or cluster-init:) that make the node
+// a cluster member. That is the reason that the operator put the file there
+// manually.
 //
-// An operator who instead declares membership by editing the *template* (the
-// server.bu recipe's route for a first node) keeps normal rendering, so
-// __LOCAL_IP__ substitution still follows e.g. a changed DHCP lease. The
-// trade-off of the by-hand route is the mirror image: bind-address/
-// advertise-address/node-ip/tls-san are then the operator's to keep correct,
-// since nothing substitutes them any more.
+// An operator can also declare membership in the template (the server.bu
+// method for a first node). Then the usual render continues, so the
+// __LOCAL_IP__ value follows a changed DHCP lease, for example. The manual
+// method has the opposite cost. With it, the operator must keep
+// bind-address, advertise-address, node-ip, and tls-san correct, because
+// nothing replaces them.
 func ConfigIsOperatorOwned(readFile func(path string) ([]byte, error)) (bool, string) {
 	live, err := ReadMembership(readFile, ClusterConfigPath)
 	if err != nil || !live.Declared() {
@@ -450,25 +465,24 @@ func ConfigIsOperatorOwned(readFile func(path string) ([]byte, error)) (bool, st
 	return true, "cluster-init: is set"
 }
 
-// RenderK3sConfigStep is the Go port of the former
-// scripts/render-k3s-config.sh: substitutes net's values into the
-// /etc/ruddervirt/k3s-config.yaml template (see server.bu) and writes
-// /etc/rancher/k3s/config.yaml, the file k3s reads at startup. Takes
-// network.NetworkConfig rather than the full Config, since that's all it
-// ever used.
+// RenderK3sConfigStep puts the values of net into the
+// /etc/ruddervirt/k3s-config.yaml template (see server.bu). Then it writes
+// /etc/rancher/k3s/config.yaml, the file that k3s reads at startup. It takes
+// network.NetworkConfig and not the full Config, because it uses only the
+// network values.
 //
-// Bows out entirely when the live config declares cluster membership the
-// template doesn't - see ConfigIsOperatorOwned.
+// If the live configuration declares a cluster membership that the template
+// does not, it does nothing. See ConfigIsOperatorOwned.
 func RenderK3sConfigStep(netCfg network.NetworkConfig, ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, readFile func(path string) ([]byte, error), write func(path string, data []byte) error) error {
 	const templatePath = ConfigTemplatePath
 	const outputPath = ClusterConfigPath
 
-	// A config that can't be read or parsed must never be overwritten: the
-	// most likely reason for either is that an operator wrote it by hand (a
-	// sudo-placed mode-0600 file, or a typo in one), and rendering over it
-	// would destroy the server:/token: that makes this node a cluster member.
-	// Fail loudly instead - the plan preview warns about this before Apply
-	// (see planConfigReadProblem, k3s_bridge.go).
+	// Never overwrite a configuration that cannot be read or parsed. The
+	// most probable reason for both is that an operator wrote it manually: a
+	// file with mode 0600 from sudo, or a file with a typing error. A render
+	// over it removes the server: and token: lines that make this node a
+	// cluster member. Fail with an error. The plan preview shows a warning
+	// about this before Apply (see planConfigReadProblem in k3s_bridge.go).
 	if _, err := ReadMembership(readFile, outputPath); err != nil {
 		return fmt.Errorf("did not overwrite %s: %w. Fix or remove the file, then apply again", outputPath, err)
 	}
@@ -487,8 +501,9 @@ func RenderK3sConfigStep(netCfg network.NetworkConfig, ch chan<- exec.StepMsg, w
 	if err != nil {
 		return err
 	}
-	// bind-address/advertise-address/node-ip/tls-san all resolve to this,
-	// so an unresolvable local IP must fail the step, not render blank.
+	// bind-address, advertise-address, node-ip, and tls-san all use this
+	// value. Thus, if the local IP is not known, the step must fail and not
+	// render empty values.
 	localIP, err := network.ResolveLocalIP(netCfg)
 	if err != nil {
 		return fmt.Errorf("resolving local IP for k3s config: %w", err)
@@ -518,10 +533,10 @@ type k8sNodeList struct {
 	} `json:"items"`
 }
 
-// localNodeName is the name k3s registers this host under: its hostname,
-// lowercased, which is what the kubelet does. Empty when the hostname can't
-// be read, which callers treat as "can't identify this node" rather than as
-// a match.
+// localNodeName is the name that k3s registers this host with: its hostname
+// in lowercase, like the kubelet uses. It is empty when the hostname cannot
+// be read. Callers treat that as "cannot identify this node", not as a
+// match.
 func localNodeName() string {
 	h, err := os.Hostname()
 	if err != nil {
@@ -530,17 +545,19 @@ func localNodeName() string {
 	return strings.ToLower(strings.TrimSpace(h))
 }
 
-// masterNodes is the control-plane set kube-ovn needs: every node's name,
-// every node's IPv4 InternalIP, and the label selector that found them.
+// masterNodes is the control-plane set that kube-ovn needs: the name of each
+// node, the IPv4 InternalIP of each node, and the label selector that found
+// them.
 type masterNodes struct {
 	Names    []string
 	IPs      []string
 	Selector string
 }
 
-// includes reports whether name is one of these nodes, case-insensitively -
-// k3s registers a node under its lowercased hostname, so a host whose
-// /etc/hostname has any uppercase in it would otherwise never match itself.
+// includes reports whether name is one of these nodes, with no difference
+// between uppercase and lowercase. k3s registers a node with its hostname in
+// lowercase. Without this, a host with an uppercase letter in /etc/hostname
+// never matches itself.
 func (m masterNodes) includes(name string) bool {
 	if name == "" {
 		return false
@@ -553,11 +570,13 @@ func (m masterNodes) includes(name string) bool {
 	return false
 }
 
-// discoverMasterNodes returns the name and IPv4 InternalIP of every
-// control-plane (or, failing that, master-labeled) node and the selector
-// that found them. Only IPv4 is kept: kube-ovn.yaml pins networking.stack to
-// IPv4, and a mixed-family KUBE_NODE_IPS list breaks ovs-ovn/ic-controller.
-// The selector is also used to apply kube-ovn's required master label.
+// discoverMasterNodes returns the name and the IPv4 InternalIP of each
+// control-plane node, and the selector that found them. If there is no
+// control-plane node, it uses the nodes with the master label. It keeps only
+// IPv4, because kube-ovn.yaml sets networking.stack to IPv4, and a
+// KUBE_NODE_IPS list with mixed address families breaks ovs-ovn and
+// ic-controller. The caller also uses the selector to apply the master label
+// that kube-ovn requires.
 func discoverMasterNodes(kubectlBin string) (masterNodes, error) {
 	for _, label := range []string{"node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master"} {
 		out, err := exec.RunPrivileged(kubectlBin, "get", "nodes", "-l", label, "-o", "json").Output()
@@ -575,9 +594,9 @@ func discoverMasterNodes(kubectlBin string) (masterNodes, error) {
 	return masterNodes{}, fmt.Errorf("no control-plane node IPs found")
 }
 
-// parseMasterNodes turns `kubectl get nodes -o json` output into a
-// masterNodes. Split from discoverMasterNodes so the IPv4-only filter and
-// the name extraction are testable without a cluster.
+// parseMasterNodes changes the output of `kubectl get nodes -o json` into a
+// masterNodes value. It is separate from discoverMasterNodes, so tests can
+// test the IPv4 filter and the name extraction with no cluster.
 func parseMasterNodes(out []byte, selector string) (masterNodes, error) {
 	var list k8sNodeList
 	if err := json.Unmarshal(out, &list); err != nil {
@@ -600,10 +619,11 @@ func parseMasterNodes(out []byte, selector string) (masterNodes, error) {
 	return found, nil
 }
 
-// applyKubeOvn renders manifests/kube-ovn.yaml's placeholders
-// (__KUBE_OVN_VERSION__ comes from the Update screen's hand-curated
-// supported-versions.yaml allowlist, same as KubeVirt/CDI, not a live
-// fetch) and applies the resulting HelmChart object.
+// applyKubeOvn puts values into the placeholders of manifests/kube-ovn.yaml
+// and applies the HelmChart object that results. __KUBE_OVN_VERSION__ comes
+// from the Update screen, which uses the supported-versions.yaml allowlist
+// that maintainers edit by hand, like KubeVirt and CDI. It is not
+// downloaded.
 func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, version, podCIDR, podGateway, svcCIDR string, masterIPs []string) error {
 	quoted := make([]string, len(masterIPs))
 	for i, ip := range masterIPs {
@@ -619,19 +639,22 @@ func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write 
 	})
 }
 
-// KubeOvnCoreWorkloads are kube-ovn-v2's load-bearing components: the
-// dataplane (ovs-ovn), the CNI plugin (kube-ovn-cni), the K8s-to-OVN
-// controller (kube-ovn-controller), and the OVN DB + northd (ovn-central).
-// kube-ovn-pinger is a diagnostic side-car, deliberately not waited on.
-// Waited on individually by kind/name: the chart's labels have no shared
-// app.kubernetes.io/instance selector, and a namespace-wide wait would
-// also catch helm-controller's bootstrap Job pod (which never reports
-// Ready). Exported: status.go's home-screen service check ranges over this.
+// KubeOvnCoreWorkloads are the components of kube-ovn-v2 that the network
+// needs: the dataplane (ovs-ovn), the CNI plugin (kube-ovn-cni), the
+// controller from Kubernetes to OVN (kube-ovn-controller), and the OVN
+// database and northd (ovn-central). kube-ovn-pinger is a diagnostic
+// side-car, and the code does not wait for it, on purpose.
 //
-// Selector is each workload's own "app" pod label, which status.go needs
-// because it asks a different question than waitForKubeOvnHealthy does -
-// "is this up right now" rather than "did a rollout converge". See that
-// caller for why the distinction matters after a reboot.
+// The code waits for each workload separately, by kind and name. The labels
+// of the chart have no shared app.kubernetes.io/instance selector. A wait
+// for the full namespace also includes the bootstrap Job pod of
+// helm-controller, which never reports Ready. It is exported, because the
+// service check of the home screen in status.go uses it.
+//
+// Selector is the "app" pod label of each workload. status.go needs it,
+// because it asks a different question than waitForKubeOvnHealthy: "is this
+// up now", not "did a rollout finish". See that caller for why the
+// difference is important after a reboot.
 var KubeOvnCoreWorkloads = []struct{ Kind, Name, Selector string }{
 	{"daemonset", "ovs-ovn", "ovs"},
 	{"daemonset", "kube-ovn-cni", "kube-ovn-cni"},
@@ -639,10 +662,10 @@ var KubeOvnCoreWorkloads = []struct{ Kind, Name, Selector string }{
 	{"deployment", "ovn-central", "ovn-central"},
 }
 
-// waitForKubeOvnHealthy blocks until kube-ovn's core workloads finish
-// rolling out, so nothing depending on pod networking (storage, KubeVirt/
-// CDI, Aileron - all applied in PrepareK3sStep after this) hits a half-up
-// CNI.
+// waitForKubeOvnHealthy blocks until the rollout of the kube-ovn core
+// workloads is complete. Thus nothing that needs the pod network gets a CNI
+// that is only partly up. This includes storage, KubeVirt, CDI, and Aileron,
+// which PrepareK3sStep applies after this.
 func waitForKubeOvnHealthy(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string) error {
 	if err := PollUntil(ch, wrap, "Waiting for kube-ovn to be installed", 60, 5*time.Second, func() bool {
 		return exec.RunPrivileged(kubectlBin, "-n", "kube-system", "get", "daemonset/ovs-ovn").Run() == nil
@@ -659,12 +682,13 @@ func waitForKubeOvnHealthy(ch chan<- exec.StepMsg, wrap func(string) exec.StepMs
 	return nil
 }
 
-// ApplyKubeOvnStep waits for the k3s API and a control-plane node, then
-// applies and verifies kube-ovn as its own phase (rather than folded into
-// PrepareK3sStep), so a broken CNI install fails loudly here, before
-// PrepareK3sStep applies anything needing working pod networking.
-// podCIDR/svcCIDR/kubeOvnVersion are already resolved (configured-or-
-// default) - see package main's applyKubeOvnStep adapter.
+// ApplyKubeOvnStep waits for the k3s API and a control-plane node. Then it
+// applies kube-ovn and makes sure that it is healthy, as its own phase and
+// not as part of PrepareK3sStep. Thus a broken CNI install fails here with
+// an error, before PrepareK3sStep applies anything that needs a working pod
+// network. podCIDR, svcCIDR, and kubeOvnVersion are already resolved (the
+// configured value or the default). See the applyKubeOvnStep adapter in
+// package main.
 func ApplyKubeOvnStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, podCIDR, svcCIDR, kubeOvnVersion string) error {
 	const kubectlBin = "/usr/local/bin/kubectl"
 	const kubeconfig = "/etc/rancher/k3s/k3s.yaml"
@@ -679,23 +703,24 @@ func ApplyKubeOvnStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, wr
 		return err
 	}
 
-	// Wait for THIS node to be registered as control-plane, not merely for
-	// some node to be - the distinction is load-bearing on a node joining an
-	// existing cluster. kube-ovn's ovn-central runs one OVN DB raft member
-	// per entry in the chart's masterNodes value (it drives both the replica
-	// count and NODE_IPS), and nodeSelector pins those replicas to
-	// kube-ovn/role=master. A node that is labeled master but absent from
-	// NODE_IPS is eligible to host an ovn-central replica that isn't a raft
-	// member - a broken OVN database. The previous "any control-plane node"
-	// poll returned as soon as it saw the node that was already there, so on
-	// a join it could render masterNodes without the joining node and then
-	// label it master anyway, producing exactly that state.
+	// Wait until this node is registered as control-plane. It is not
+	// sufficient that any node is registered. The difference is important on
+	// a node that joins an existing cluster.
 	//
-	// On timeout, fall back to applying with whatever did register rather
-	// than failing the install: a cluster whose CNI is applied for the
-	// existing nodes is recoverable (re-apply once this node registers),
-	// while a hard failure here leaves the node with no CNI at all. The
-	// warning says which happened.
+	// ovn-central of kube-ovn runs one OVN database raft member for each
+	// entry in the masterNodes value of the chart. That value sets the
+	// replica count and NODE_IPS. nodeSelector puts those replicas on nodes
+	// with kube-ovn/role=master. A node with the master label that is not in
+	// NODE_IPS can get an ovn-central replica that is not a raft member. The
+	// OVN database is then broken. The earlier poll for "any control-plane
+	// node" returned when it found the node that already existed. Thus, on a
+	// join, it could render masterNodes without the joining node, and then
+	// label that node master. That made exactly the broken state.
+	//
+	// On a timeout, apply with the nodes that registered, and do not fail
+	// the install. A cluster with the CNI applied for the existing nodes can
+	// recover: apply again after this node registers. A failure here leaves
+	// the node with no CNI. The warning tells which case occurred.
 	var masters masterNodes
 	selfName := localNodeName()
 	if err := PollUntil(ch, wrap, "Waiting for this node to register as control-plane", 60, 1*time.Second, func() bool {
@@ -714,10 +739,11 @@ func ApplyKubeOvnStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, wr
 			selfName, len(masters.IPs)))
 	}
 
-	// Labels every control-plane node, this one included - kube-ovn's
-	// ovn-central/kube-ovn-cni select on it, and k3s only applies a config
-	// file's node-label at a node's FIRST registration, so a node that
-	// joined without it in place never gets it any other way.
+	// This labels each control-plane node, also this node. ovn-central and
+	// kube-ovn-cni of kube-ovn select on the label. k3s applies the
+	// node-label of a configuration file only at the first registration of a
+	// node. Thus a node that joined without that line never gets the label
+	// in another way.
 	ch <- wrap("Labeling kube-ovn master nodes...")
 	if err := exec.RunStreamed(ch, wrap, kubectlBin, "label", "nodes", "-l", masters.Selector, "kube-ovn/role=master", "--overwrite"); err != nil {
 		return err
@@ -736,16 +762,16 @@ func ApplyKubeOvnStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, wr
 	return waitForKubeOvnHealthy(ch, wrap, kubectlBin)
 }
 
-// PrepareK3sStep is the Go port of the former scripts/prepare-k3s.sh: it
-// applies the storage layer, waits for it to become ready, then applies the
-// remaining solution manifests. kube-ovn itself is applied and verified
-// healthy earlier, by ApplyKubeOvnStep.
+// PrepareK3sStep applies the storage layer, waits until it is ready, and
+// then applies the other solution manifests. ApplyKubeOvnStep applies
+// kube-ovn earlier and makes sure that it is healthy.
 //
-// engine/aileronUIEnabled/aileronVersion/multusVersion/kubevirtVersion/
-// cdiVersion are already resolved (configured-or-default).
-// stabilizerPresent/applyAileronFn are injected (package main's
-// stabilizerChartPresent/applyAileron, aileron_bridge.go) since this package
-// has no access to package main - see package main's prepareK3sStep adapter.
+// engine, aileronUIEnabled, aileronVersion, multusVersion, kubevirtVersion,
+// and cdiVersion are already resolved (the configured value or the default).
+// stabilizerPresent and applyAileronFn come from the caller
+// (stabilizerChartPresent and applyAileron in aileron_bridge.go of package
+// main), because this package cannot use package main. See the
+// prepareK3sStep adapter in package main.
 func PrepareK3sStep(
 	ch chan<- exec.StepMsg,
 	wrap func(string) exec.StepMsg,
@@ -764,17 +790,17 @@ func PrepareK3sStep(
 		return fmt.Errorf("kubeconfig not found at %s: %w", kubeconfig, err)
 	}
 
-	// Captured before any KubeVirt CR (re)apply below, so the Aileron
-	// restart trigger further down can tell "Aileron was already running
-	// and might now be out of sync with the CR" apart from "Aileron is
-	// about to be freshly installed this same run and will pick up the
-	// current CR on its own first startup" - restarting in the latter case
-	// would just be a pointless second ~30-90s rollout.
+	// Read this before any apply of a KubeVirt CR below. The Aileron restart
+	// trigger further down uses it to tell two cases apart. In the first
+	// case, Aileron was already running and can now be out of sync with the
+	// CR. In the second case, this run installs Aileron for the first time,
+	// and Aileron reads the current CR when it starts. A restart in the
+	// second case only adds a second rollout of about 30 to 90 seconds.
 	aileronExistedBefore := exec.RunPrivileged(kubectlBin, "-n", "ruddervirt-system", "get", "deployment", "aileron").Run() == nil
 
-	// The CSI VolumeSnapshot CRDs/controller are shared infrastructure -
-	// every engine's VolumeSnapshotClass (applied below, after the engine
-	// itself is ready) depends on them being present.
+	// The CSI VolumeSnapshot CRDs and controller are shared infrastructure.
+	// The VolumeSnapshotClass of each engine needs them. That class is
+	// applied below, after the engine is ready.
 	if err := manifests.WriteManifestFile(ch, wrap, write, "snapshot-controller.yaml"); err != nil {
 		return err
 	}
@@ -797,13 +823,14 @@ func PrepareK3sStep(
 		return err
 	}
 
-	// openebs's StorageProfile override needs the StorageProfile CRD, but
-	// unlike kubevirts.kubevirt.io/cdis.cdi.kubevirt.io above, it isn't in
-	// cdi-operator.yaml's own bundle: it only registers once CDI's operand
-	// actually rolls out, asynchronously, after this loop moves on.
-	// `kubectl wait` on a nonexistent CRD fails immediately instead of
-	// polling, so - same as applyRookCeph's cephclusters.ceph.rook.io CRD
-	// below - poll for it to exist first, then wait on it.
+	// The StorageProfile override of openebs needs the StorageProfile CRD.
+	// That CRD is not in the bundle of cdi-operator.yaml, like
+	// kubevirts.kubevirt.io and cdis.cdi.kubevirt.io above. It registers
+	// only after the CDI operand rolls out, asynchronously, after this loop
+	// continues. `kubectl wait` on a CRD that does not exist fails
+	// immediately and does not poll. Thus poll until the CRD exists, then
+	// wait on it. applyRookCeph does the same for the
+	// cephclusters.ceph.rook.io CRD below.
 	if engine == "openebs" {
 		if err := PollUntil(ch, wrap, "Waiting for CRD storageprofiles.cdi.kubevirt.io", 60, 5*time.Second, func() bool {
 			return exec.RunPrivileged(kubectlBin, "get", "crd", "storageprofiles.cdi.kubevirt.io").Run() == nil
@@ -819,13 +846,14 @@ func PrepareK3sStep(
 		}
 	}
 
-	// The rke2-multus chart applied below doesn't bundle the
-	// NetworkAttachmentDefinition CRD (confirmed against the chart tarball:
-	// no crds/ directory) - on real RKE2 it ships as a separate built-in
-	// static manifest, but k3s has no equivalent, so ruddervirt-setup
-	// applies it directly (see manifests/multus-crd.yaml for provenance).
-	// Must be Established before applyAileronFn runs below, since Aileron's
-	// chart applies its own NetworkAttachmentDefinition ("egress-external").
+	// The rke2-multus chart below does not include the
+	// NetworkAttachmentDefinition CRD. The chart tarball has no crds/
+	// directory. On real RKE2, the CRD comes as a separate built-in static
+	// manifest, but k3s has nothing like it. Thus ruddervirt-setup applies
+	// the CRD directly (see manifests/multus-crd.yaml for its source). It
+	// must be Established before applyAileronFn runs below, because the
+	// Aileron chart applies its own NetworkAttachmentDefinition
+	// ("egress-external").
 	const multusCRD = "network-attachment-definitions.k8s.cni.cncf.io"
 	if err := manifests.WriteManifestFile(ch, wrap, write, "multus-crd.yaml"); err != nil {
 		return err
@@ -847,12 +875,13 @@ func PrepareK3sStep(
 		return err
 	}
 
-	// Defense-in-depth, same reasoning as internal/storage's own re-check:
-	// the Settings/Update UI already refuses a new Aileron version once a
-	// "stabilizer" HelmChart is present (see stabilizerLocked, config.go),
-	// but that only guards the interactive picker. Without this check, a
-	// hand-edited config would still re-apply ruddervirt-setup's own
-	// "aileron" HelmChart, fighting stabilizer for ownership.
+	// This is a second check, for the same reason as the check in
+	// internal/storage. The Settings and Update UI already blocks a new
+	// Aileron version when a "stabilizer" HelmChart exists (see
+	// stabilizerLocked in config.go). But that protects only the interactive
+	// picker. Without this check, a configuration file that a person edited
+	// manually can still apply the "aileron" HelmChart of ruddervirt-setup
+	// again. That HelmChart then conflicts with stabilizer for ownership.
 	if stabilizerPresent() {
 		ch <- wrap("Stabilizer manages Aileron. Skipping this step.")
 	} else {
@@ -876,15 +905,16 @@ func PrepareK3sStep(
 	return nil
 }
 
-// applyKubeVirtCDIStep applies the KubeVirt/CDI operators, CRDs, and custom
-// resources to the cluster, skipping any component whose desired version was
-// already applied (kubevirt.KubeVirtClusterApplySatisfied/
-// CDIClusterApplySatisfied), and marking a component applied
-// (kubevirt.MarkKubeVirtClusterApplied/MarkCDIClusterApplied) once its own
-// apply succeeds. Returns whether the KubeVirt component specifically was
-// (re)applied - only its CR carries Aileron's feature-gate patches, so a
-// CDI-only change never needs the Aileron restart PrepareK3sStep triggers
-// off this.
+// applyKubeVirtCDIStep applies the KubeVirt and CDI operators, CRDs, and
+// custom resources to the cluster. It skips each component whose desired
+// version is already applied (kubevirt.KubeVirtClusterApplySatisfied and
+// CDIClusterApplySatisfied). It marks a component as applied
+// (kubevirt.MarkKubeVirtClusterApplied and MarkCDIClusterApplied) after its
+// apply succeeds.
+//
+// It returns whether it applied the KubeVirt component. Only the KubeVirt CR
+// has the feature-gate patches of Aileron. Thus a change to CDI only never
+// needs the Aileron restart that PrepareK3sStep starts from this value.
 func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, kubevirtVersion, cdiVersion string) (bool, error) {
 	kubevirtCRChanged := false
 	for _, component := range kubevirt.CDIInstallSpecs {
@@ -933,16 +963,17 @@ func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg
 	return kubevirtCRChanged, nil
 }
 
-// restartAileronIfNeeded restarts Aileron's Deployment after the KubeVirt CR
-// was actually reapplied to a cluster where Aileron was already running -
-// Aileron only patches its required feature gates/emulated machines onto the
-// KubeVirt CR once, at its own controller-manager startup, and has no
-// watch/reconcile loop that would otherwise notice the CR changing
-// underneath it. Skipped when the KubeVirt CR wasn't actually reapplied this
-// run, or when Aileron wasn't running yet beforehand - a fresh install's own
-// first startup (applyAileronFn, called by PrepareK3sStep just before this)
-// already covers the current CR, so restarting it again would just be a
-// second, pointless rollout.
+// restartAileronIfNeeded restarts the Aileron Deployment after this run
+// applied the KubeVirt CR again on a cluster where Aileron was already
+// running. Aileron adds its required feature gates and emulated machines to
+// the KubeVirt CR only one time, when its controller-manager starts. It has
+// no watch or reconcile loop that sees a change to the CR.
+//
+// It skips the restart if this run did not apply the KubeVirt CR again, or
+// if Aileron was not running before. On a new install, the first startup of
+// Aileron (applyAileronFn, which PrepareK3sStep calls immediately before
+// this) already reads the current CR. Another restart only adds a second
+// rollout that is not necessary.
 func restartAileronIfNeeded(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string, kubevirtCRChanged, aileronExistedBefore bool) error {
 	if !kubevirtCRChanged || !aileronExistedBefore {
 		return nil
@@ -952,22 +983,23 @@ func restartAileronIfNeeded(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 }
 
 // applyStorageEngine applies the kustomize overlay for engine and blocks
-// until it's ready to provision volumes. Rook-Ceph gets its own wait
-// (CephCluster's Ready condition, since Ceph's mons/OSDs come up in phases
-// a generic "all pods ready" check wouldn't capture); Longhorn and OpenEBS
-// share a simpler pattern: wait for their CSI driver to register, then for
-// every pod in their namespace to be Ready.
+// until the engine is ready to provision volumes. Rook-Ceph has its own wait
+// (the Ready condition of CephCluster), because the Ceph mons and OSDs start
+// in phases that a general "all pods ready" check does not see. Longhorn and
+// OpenEBS use a simpler pattern. They wait until their CSI driver registers,
+// then until each pod in their namespace is Ready.
 func applyStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, engine string) error {
-	// Refresh on-disk manifests from the embedded copy before kubectl reads
-	// them - see manifests.WriteStorageManifests's doc comment for why this,
-	// not Ignition, keeps an already-provisioned host's engine upgradable.
+	// Write the manifests on disk again from the embedded copy before
+	// kubectl reads them. The doc comment of manifests.WriteStorageManifests
+	// explains why this, and not Ignition, keeps the engine of an installed
+	// host upgradable.
 	if err := manifests.WriteStorageManifests(ch, wrap, write, engine); err != nil {
 		return err
 	}
-	// Rook-Ceph gets its own wait; Longhorn and OpenEBS share the generic
-	// one, keyed off internal/storage.EngineProbes so the CSIDriver/namespace
-	// this waits on and the ones storage.DetectClusterEngine reads back can
-	// never drift apart.
+	// Rook-Ceph has its own wait. Longhorn and OpenEBS use the general wait,
+	// with the values from internal/storage.EngineProbes. Thus the CSIDriver
+	// and namespace that this waits on are always the same as the values
+	// that storage.DetectClusterEngine reads.
 	probe, ok := storage.EngineProbes[engine]
 	if !ok {
 		return fmt.Errorf("unknown storage engine %q", engine)
@@ -1004,9 +1036,9 @@ func applyRookCeph(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubec
 	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", "rook-ceph", "wait", "--for=condition=Ready", "cephcluster/rook-ceph", "--timeout=1800s")
 }
 
-// applyGenericStorageEngine applies manifestDir's kustomize overlay, then
-// waits for csiDriver to register and every pod in namespace to become
-// Ready - the readiness pattern shared by Longhorn and OpenEBS.
+// applyGenericStorageEngine applies the kustomize overlay of manifestDir.
+// Then it waits until csiDriver registers and until each pod in namespace is
+// Ready. Longhorn and OpenEBS use this readiness pattern.
 func applyGenericStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin, manifestDir, namespace, csiDriver string) error {
 	ch <- wrap(fmt.Sprintf("Applying %s...", manifestDir))
 	if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-k", "/etc/ruddervirt/manifests/"+manifestDir+"/overlays/ruddervirt"); err != nil {
@@ -1023,9 +1055,9 @@ func applyGenericStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.St
 	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", namespace, "wait", "--for=condition=Ready", "pods", "--all", "--timeout=1800s")
 }
 
-// storageSnapshotClassManifest returns the engine-specific VolumeSnapshotClass
-// manifest path (relative to /etc/ruddervirt/manifests), applied at the end
-// of PrepareK3sStep alongside kubevirt/cdi/multus.
+// storageSnapshotClassManifest returns the path of the VolumeSnapshotClass
+// manifest for the engine, relative to /etc/ruddervirt/manifests.
+// PrepareK3sStep applies it at the end, with kubevirt, cdi, and multus.
 func storageSnapshotClassManifest(engine string) (string, error) {
 	switch engine {
 	case "rook-ceph":

@@ -1,20 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# The NetworkAttachmentDefinition CRD, vendored from upstream
-# k8snetworkplumbingwg/multus-cni's deployments/multus-daemonset.yml (the
-# CRD document at the top of that file - RBAC/DaemonSet/etc. stripped out,
-# since those come from the rke2-multus chart applied via manifests/multus.yaml).
+# The NetworkAttachmentDefinition CRD, copied from
+# deployments/multus-daemonset.yml of the upstream
+# k8snetworkplumbingwg/multus-cni. It is the CRD document at the top of that
+# file. The RBAC, the DaemonSet, and the other parts are removed, because the
+# rke2-multus chart (applied through manifests/multus.yaml) gives them.
 #
-# On real RKE2, this CRD ships as one of RKE2's own built-in static
-# manifests, separate from (and applied before) the rke2-multus Helm chart -
-# so the chart itself doesn't bundle it (confirmed: no crds/ directory and
-# no CustomResourceDefinition template anywhere in the rke2-multus chart
-# tarball from https://rke2-charts.rancher.io). ruddervirt-setup runs plain
-# k3s and only borrows the rke2-multus chart via a HelmChart CR, so nothing
-# else in this stack ever installs it - apply it ourselves, ahead of
-# manifests/multus.yaml and Aileron (whose chart applies its own
-# NetworkAttachmentDefinition and fails outright if this CRD isn't
-# Established yet).
+# On real RKE2, this CRD is one of the built-in static manifests of RKE2. It
+# is separate from the rke2-multus Helm chart, and RKE2 applies it before the
+# chart. Thus the chart does not include it. This is confirmed: the
+# rke2-multus chart tarball from https://rke2-charts.rancher.io has no crds/
+# directory and no CustomResourceDefinition template. ruddervirt-setup runs
+# plain k3s and only uses the rke2-multus chart through a HelmChart CR, so
+# nothing else in this stack installs the CRD. Thus ruddervirt-setup applies
+# it, before manifests/multus.yaml and before Aileron. The Aileron chart
+# applies its own NetworkAttachmentDefinition and fails if this CRD is not
+# Established yet.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

@@ -11,10 +11,10 @@ import (
 	"ruddervirt-setup/internal/stabilizer"
 )
 
-// lastStepDone drains ch and returns the final stepDoneMsg, failing the
-// test if none arrived. Used by this file and by
-// stabilizer_settings_tui_test.go/stabilizer_version_tui_test.go, which
-// drive installsteps.Step-shaped functions directly.
+// lastStepDone reads all messages from ch and returns the last stepDoneMsg.
+// If no such message arrives, the test fails. This file,
+// stabilizer_settings_tui_test.go, and stabilizer_version_tui_test.go use
+// it. They run functions with the installsteps.Step shape directly.
 func lastStepDone(t *testing.T, ch chan installsteps.StepMsg) stepDoneMsg {
 	t.Helper()
 	var last *stepDoneMsg
@@ -67,18 +67,18 @@ func TestCheckAileronReadyCmd(t *testing.T) {
 	})
 
 	// Regression test: before k3s is installed, /usr/local/bin/k3s is only a
-	// placeholder text file with no `#!` shebang (server.bu). POSIX shell's
-	// ENOEXEC fallback silently reinterprets that as a no-op script, so
-	// kubectl (execing through it) reports a false SUCCESS - a bare `wait
-	// deployment.apps/aileron` call alone would wrongly report "ready" on a
-	// node never installed. k3sServiceActive() must be checked first.
+	// placeholder text file with no `#!` shebang (server.bu). The ENOEXEC
+	// fallback of the POSIX shell runs it as an empty script. Thus kubectl,
+	// which runs through it, reports a false success. A plain `wait
+	// deployment.apps/aileron` call reports "ready" on a node that was never
+	// installed. status.K3sServiceActive() must be checked first.
 	t.Run("kubectl false-succeeds via the k3s placeholder script but k3s.service isn't active", func(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			if cmdContains(name, args, "systemctl", "is-active", "k3s.service") {
 				return exectest.Outcome{Err: exectest.ErrFake} // real environment: not active
 			}
-			// Simulates the placeholder-script trap: any kubectl call
-			// "succeeds" with no real effect.
+			// This fakes the placeholder-script problem: each kubectl call
+			// "succeeds" and does nothing.
 			return exectest.Outcome{}
 		}}
 		var msg tea.Msg
@@ -90,8 +90,8 @@ func TestCheckAileronReadyCmd(t *testing.T) {
 	})
 }
 
-// Compile-time sanity: stabilizer.AdoptSteps must never accidentally get
-// appended to the global fresh-install pipeline.
+// Basic check: stabilizer.AdoptSteps must never be added to the global
+// pipeline for a new install by mistake.
 func TestAdoptStepsIsSeparateFromInstallSteps(t *testing.T) {
 	if len(stabilizer.AdoptSteps) == 0 {
 		t.Fatal("stabilizer.AdoptSteps is empty")

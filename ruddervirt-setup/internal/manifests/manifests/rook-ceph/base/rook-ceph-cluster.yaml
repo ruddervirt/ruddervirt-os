@@ -10,12 +10,12 @@ spec:
   targetNamespace: rook-ceph
   createNamespace: true
   version: v1.18.8
-  # Cluster-specific values are set via spec.set in overlays
+  # The overlays set the cluster-specific values through spec.set.
   valuesContent: |-
     # Cluster name
     clusterName: rook-ceph
 
-    # Ceph version - Squid stable
+    # Ceph version: Squid stable.
     cephClusterSpec:
       cephVersion:
         image: quay.io/ceph/ceph:v19.2.3
@@ -23,7 +23,7 @@ spec:
 
       dataDirHostPath: /var/lib/rook
 
-      # Use host networking - addresses set via overlay
+      # Use host networking. The overlay sets the addresses.
       network:
         provider: host
         addressRanges:
@@ -55,47 +55,49 @@ spec:
       monitoring:
         enabled: false
 
-      # Performance optimizations for 10GbE + mixed SATA SSD/NVMe environment
+      # Performance settings for 10GbE and a mix of SATA SSD and NVMe.
       cephConfig:
         global:
-          # Recovery tuning - higher values safe with 10Gbps
+          # Recovery settings. Higher values are safe with 10 Gbps.
           osd_recovery_max_active: "3"
           osd_recovery_sleep: "0"
           osd_max_backfills: "2"
-          # Lower recovery priority to favor client IO
+          # Give recovery a lower priority, so client IO goes first.
           osd_recovery_op_priority: "1"
           osd_client_op_priority: "63"
-          # BlueStore cache tuning - 8GB per OSD (plenty of RAM available)
+          # BlueStore cache: 8 GB for each OSD (there is a lot of RAM).
           bluestore_cache_autotune: "true"
           bluestore_cache_size_ssd: "8589934592"
           # BlueStore allocation size for SSDs
           bluestore_min_alloc_size_ssd: "4096"
-          # OSD threading - increased for 44-core Xeon systems and NVMe
+          # OSD threads: increased for 44-core Xeon systems and NVMe.
           osd_op_num_threads_per_shard: "4"
           osd_op_num_threads_per_shard_ssd: "16"
           osd_op_num_shards: "32"
-          # Use WPQ scheduler for lower latency (vs mclock)
+          # Use the WPQ scheduler for lower latency (not mclock).
           osd_op_queue: "wpq"
           osd_op_thread_timeout: "30"
-          # mclock profile prioritizing client ops
+          # mclock profile that gives client operations priority.
           osd_mclock_profile: "high_client_ops"
-          # Async messenger threads - increased for 10Gbps and NVMe
+          # Async messenger threads: increased for 10 Gbps and NVMe.
           ms_async_op_threads: "16"
-          # TCP buffer size for better throughput
+          # TCP buffer size, for better throughput.
           ms_tcp_rcvbuf: "4194304"
-          # Larger max write size (default 90MB, increase to 128MB)
+          # Larger maximum write size (the default is 90 MB, this sets 128
+          # MB).
           osd_max_write_size: "128"
-          # RBD performance tuning
+          # RBD performance settings.
           rbd_readahead_max_bytes: "4194304"
-          # Disable RBD client cache - let each VM use QEMU writeback cache
+          # Turn off the RBD client cache. Each VM uses the QEMU writeback
+          # cache.
           rbd_cache: "false"
           rbd_concurrent_management_ops: "20"
-          # Read affinity - prefer reading from local OSD when available
+          # Read affinity: read from the local OSD when it is available.
           rbd_read_from_replica_policy: "balance"
           rbd_localize_snap_reads: "true"
           rbd_localize_parent_reads: "true"
 
-      # Storage configuration - nodes set via overlay
+      # Storage configuration. The overlay sets the nodes.
       storage:
         useAllNodes: false
         useAllDevices: false
@@ -131,7 +133,8 @@ spec:
             requiredDuringSchedulingIgnoredDuringExecution:
               nodeSelectorTerms:
                 - matchExpressions:
-                    # Only run Ceph components on nodes labeled ruddervirt=metal
+                    # Run Ceph components only on nodes with the label
+                    # ruddervirt=metal.
                     - key: ruddervirt
                       operator: In
                       values:
@@ -142,7 +145,7 @@ spec:
         osd: system-node-critical
         mgr: system-cluster-critical
 
-    # Block pool for VMs - replica 2 for redundancy
+    # Block pool for VMs, with 2 replicas for redundancy.
     cephBlockPools:
       - name: vm-pool
         spec:
@@ -150,7 +153,8 @@ spec:
           replicated:
             size: 2
           parameters:
-            # Compression disabled - adds CPU overhead during snapshot restore without benefit
+            # Compression is off. It adds CPU load during a snapshot restore
+            # and gives no benefit.
             compression_mode: none
             pg_autoscale_mode: "on"
         storageClass:
@@ -171,13 +175,13 @@ spec:
             csi.storage.k8s.io/node-stage-secret-namespace: rook-ceph
             csi.storage.k8s.io/fstype: ext4
 
-    # Disable CephFS
+    # Turn off CephFS.
     cephFileSystems: []
 
-    # Disable Object Store
+    # Turn off the Object Store.
     cephObjectStores: []
 
-    # Toolbox for debugging
+    # Toolbox for debugging.
     toolbox:
       enabled: true
       image: quay.io/ceph/ceph:v19.2.3
@@ -188,7 +192,7 @@ spec:
         limits:
           memory: 256Mi
 
-    # Dashboard ingress - host set via overlay
+    # Dashboard ingress. The overlay sets the host.
     ingress:
       dashboard:
         ingressClassName: tailscale

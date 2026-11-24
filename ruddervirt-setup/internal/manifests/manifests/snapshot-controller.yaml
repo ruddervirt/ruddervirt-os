@@ -1,4 +1,4 @@
-# Snapshot Controller (installs CRDs for VolumeSnapshots)
+# Snapshot Controller. It installs the CRDs for VolumeSnapshots.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:

@@ -116,7 +116,8 @@ def render_server_bu(path: str, version: str, setup_checksum: str | None) -> str
     If CI gives a checksum for the binary that it built in this job, return a
     rendered temporary copy. The copy points ruddervirt-setup at the matching
     entry on the release-binaries branch, with its SHA256 hash. The binary is
-    not a public Release asset (see setupBinaryURL in ruddervirt-setup/update.go).
+    not a public Release asset (see SetupBinaryURL in
+    ruddervirt-setup/internal/selfupdate/update.go).
     """
     if not setup_checksum:
         return path
@@ -208,7 +209,7 @@ def main():
                 os.rename(downloaded_iso, fedora_iso)
                 print(f"Renamed {downloaded_iso} to {fedora_iso}")
             else:
-                print("Failed to find downloaded Fedora CoreOS ISO file")
+                print("Could not find the downloaded Fedora CoreOS ISO file")
                 sys.exit(1)
         
         if os.path.exists(output_iso):
@@ -240,7 +241,7 @@ def main():
         try:
             rebrand_iso_boot_menu(minimal_iso)
         except Exception as e:
-            print(f"Warning: boot-menu rebrand failed ({e}); continuing with unbranded menu")
+            print(f"Warning: the boot-menu rebrand failed ({e}). The ISO keeps the Fedora CoreOS menu title.")
 
         run_command(
             cmd=[
@@ -264,8 +265,8 @@ def main():
         if os.path.exists(fedora_iso):
             os.remove(fedora_iso)
 
-        # The container runs as root, so the ISO lands root-owned on the bind
-        # mount. Make it world-readable and hand ownership to whoever owns the
+        # The container runs as root, so root owns the ISO on the bind mount.
+        # Make it readable for all users, and give it to the owner of the
         # mounted output directory, so the host user can use it without sudo.
         os.chmod(output_iso, 0o644)
         try:
@@ -277,7 +278,7 @@ def main():
         print(f"Created {output_iso}")
         
     except KeyboardInterrupt:
-        print("\nOperation cancelled by user")
+        print("\nCancelled by the user")
         sys.exit(1)
     except Exception as e:
         print(f"Error: {e}")

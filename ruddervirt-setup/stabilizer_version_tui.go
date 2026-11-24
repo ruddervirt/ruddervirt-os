@@ -10,12 +10,13 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// stabilizerVersionApplySteps builds the two-step installsteps.Step pipeline
-// that applies an already-validated guarded chart-version patch (see
-// stabilizer.PlanStabilizerVersionUpgrade, internal/stabilizer/upgrade.go)
-// and watches the rollout - same shape as stabilizerSettingsApplySteps
-// (stabilizer_settings_tui.go). Step 1 differs (an already-marshalled
-// version+pins patch vs. one setting's value); step 2 is shared verbatim via
+// stabilizerVersionApplySteps makes the installsteps.Step pipeline with two
+// steps. Step 1 applies a guarded chart-version patch that is already
+// validated (see stabilizer.PlanStabilizerVersionUpgrade in
+// internal/stabilizer/upgrade.go). Step 2 watches the rollout. The shape is
+// the same as stabilizerSettingsApplySteps (stabilizer_settings_tui.go).
+// Step 1 is different: it applies a marshalled patch for the version and the
+// pins, not the value of one setting. Step 2 is the same function,
 // waitForStabilizerRolloutStep.
 func stabilizerVersionApplySteps(helmChartNamespace, helmChartName string, patchJSON []byte, targetVersion string) []installsteps.Step {
 	return []installsteps.Step{

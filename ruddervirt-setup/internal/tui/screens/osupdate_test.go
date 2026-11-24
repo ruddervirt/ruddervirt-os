@@ -12,10 +12,11 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// TestOSUpdateModelPipelineWiringAdvancesToDone/StopsOnFailure mirror
-// TestInstallModelPipelineWiringAdvancesToDone/StopsOnFailure - see
-// install_test.go's installStep/drainPipeline helpers (reused here) for why
-// these use synthetic steps rather than the real osupdate.OSUpdateSteps.
+// TestOSUpdateModelPipelineWiringAdvancesToDone and StopsOnFailure are the
+// same as TestInstallModelPipelineWiringAdvancesToDone and StopsOnFailure.
+// See the installStep and drainPipeline helpers in install_test.go (used
+// here too) for why these use test steps and not the real
+// osupdate.OSUpdateSteps.
 func TestOSUpdateModelPipelineWiringAdvancesToDone(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", nil), installStep("second", nil)}
 	cfg := config.Config{}

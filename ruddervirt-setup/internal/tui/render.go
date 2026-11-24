@@ -10,9 +10,10 @@ import (
 	"ruddervirt-setup/internal/status"
 )
 
-// serviceStatusLine formats the home screen's Services row - one line, state
-// conveyed by the bullet color (see StateBullet), or "" until
-// fetchServiceStatusesCmd's first result lands (package main).
+// serviceStatusLine formats the Services row of the home screen. It is one
+// line, and the color of each bullet shows the state (see StateBullet). It
+// returns "" until the first result of fetchServiceStatusesCmd (package
+// main) arrives.
 func serviceStatusLine(statuses []status.ServiceStatus) string {
 	if len(statuses) == 0 {
 		return ""
@@ -24,13 +25,14 @@ func serviceStatusLine(statuses []status.ServiceStatus) string {
 	return strings.Join(parts, "   ")
 }
 
-// RenderHomeStatus formats the home screen's combined "Status" block:
-// Services (serviceStatusLine) and System (hostStatsLine) under one header
-// instead of two, saving vertical space for the menu below. Renders nothing
-// until at least one row has something to show. This is the presentation
-// half of the former status.go/hoststats.go; the fetch half lives in
-// internal/status, which this package imports (domain packages must never
-// import internal/tui, so the dependency only runs tui -> status).
+// RenderHomeStatus formats the "Status" block of the home screen. It puts
+// Services (serviceStatusLine) and System (hostStatsLine) under one header,
+// not two, so the menu below has more lines. It renders nothing until at
+// least one row has content.
+//
+// This is the display half. The fetch half is in internal/status, which this
+// package imports. Domain packages must never import internal/tui, so the
+// dependency goes only from tui to status.
 func RenderHomeStatus(statuses []status.ServiceStatus, hs status.HostStats, updatedAt time.Time, termWidth int) string {
 	svcLine := serviceStatusLine(statuses)
 	sysLine := hostStatsLine(hs)
@@ -44,8 +46,8 @@ func RenderHomeStatus(statuses []status.ServiceStatus, hs status.HostStats, upda
 	var b strings.Builder
 	b.WriteString(HelpStyle.Render(header) + "\n")
 	if svcLine != "" {
-		// WrapIndented, not "  "+svcLine, so a narrow terminal wraps this
-		// line cleanly instead of cutting it off.
+		// Use WrapIndented, not "  "+svcLine, so that a narrow terminal
+		// wraps this line correctly and does not cut it off.
 		b.WriteString(WrapIndented(svcLine, 2, termWidth) + "\n")
 	}
 	if sysLine != "" {
@@ -55,8 +57,8 @@ func RenderHomeStatus(statuses []status.ServiceStatus, hs status.HostStats, upda
 	return b.String()
 }
 
-// formatAge renders d for the home screen's "updated ... ago" hint, rounded
-// to whole seconds/minutes.
+// formatAge renders d for the "updated ... ago" hint on the home screen,
+// rounded to full seconds or minutes.
 func formatAge(d time.Duration) string {
 	if d < 0 {
 		d = 0
@@ -64,9 +66,9 @@ func formatAge(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-// formatGiB renders a GiB figure for the home screen's Mem row, switching to
-// TiB above 1024 so a well-stocked server's total isn't an unwieldy 4-5
-// digit number.
+// formatGiB renders a GiB number for the Mem row of the home screen. Above
+// 1024, it changes to TiB, so the total of a large server is not a number
+// with 4 or 5 digits.
 func formatGiB(v float64) string {
 	if v >= 1024 {
 		return fmt.Sprintf("%.1f TiB", v/1024)
@@ -74,10 +76,10 @@ func formatGiB(v float64) string {
 	return fmt.Sprintf("%.0f GiB", v)
 }
 
-// formatDiskGi renders a GiB figure for the home screen's Disk row, switching
-// to TiB above 1024 like formatGiB, but without formatGiB's space before the
-// unit - Disk's "MGi" style predates Mem's "M GiB" and this keeps that
-// figure's format unchanged for the common (sub-TiB) case.
+// formatDiskGi renders a GiB number for the Disk row of the home screen.
+// Above 1024, it changes to TiB like formatGiB. But it has no space before
+// the unit. The "MGi" style of Disk is older than the "M GiB" style of Mem,
+// and this keeps the Disk format for the usual case (less than 1 TiB).
 func formatDiskGi(v float64) string {
 	if v >= 1024 {
 		return fmt.Sprintf("%.1fTi", v/1024)
@@ -85,10 +87,10 @@ func formatDiskGi(v float64) string {
 	return fmt.Sprintf("%.0fGi", v)
 }
 
-// formatDiskUsage renders the home screen's Disk figure as
-// "MGi used/NGi total - X% (YGi free)" (used%, colored via
-// StyleUsagePercent). Leads with "used", like Mem, so the number matches the
-// colored percent next to it rather than reading as its inverse.
+// formatDiskUsage renders the Disk number of the home screen as "MGi
+// used/NGi total - X% (YGi free)". The used percentage gets a color from
+// StyleUsagePercent. It starts with "used", like Mem, so the number agrees
+// with the colored percentage next to it.
 func formatDiskUsage(freeGiB, totalGiB float64) string {
 	usedGiB := totalGiB - freeGiB
 	usedPercent := 0.0
@@ -98,9 +100,9 @@ func formatDiskUsage(freeGiB, totalGiB float64) string {
 	return fmt.Sprintf("%s used/%s total - %s (%s free)", formatDiskGi(usedGiB), formatDiskGi(totalGiB), StyleUsagePercent(usedPercent), formatDiskGi(freeGiB))
 }
 
-// hostStatsLine formats the home screen's System row - CPU/mem/disk/VM
-// figures joined on one line, or "" until fetchHostStatsCmd's first result
-// (package main) has something to show.
+// hostStatsLine formats the System row of the home screen: the CPU, memory,
+// disk, and VM numbers on one line. It returns "" until the first result of
+// fetchHostStatsCmd (package main) has content.
 func hostStatsLine(hs status.HostStats) string {
 	var parts []string
 	if hs.CPUKnown {

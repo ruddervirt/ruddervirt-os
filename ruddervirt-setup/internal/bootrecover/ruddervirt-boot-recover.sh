@@ -1,13 +1,16 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# Post-reboot cluster recovery: reaps shutdown corpses cluster-wide (pods the
-# reboot left stuck with terminated reason ContainerStatusUnknown - they wedge
-# DaemonSet status, e.g. ovs-ovn Ready=0 while its real pod is healthy), then
-# waits for kube-ovn's core workloads to converge. Host services needing a
-# converged cluster should declare Wants= + After= on this oneshot directly
-# (same boot transaction, no intermediate target). Idempotent; fails loudly in
-# the journal without blocking boot.
+# Cluster recovery after a reboot. First, the script removes the shutdown
+# corpses in all namespaces. These are pods that the reboot left stuck with
+# the terminated reason ContainerStatusUnknown. They block the DaemonSet
+# status, for example ovs-ovn shows Ready=0 while its real pod is healthy.
+# Then the script waits until the kube-ovn core workloads are ready.
+#
+# A host service that needs a ready cluster must declare Wants= and After= on
+# this unit directly (the same boot transaction, no target between). The
+# script is idempotent. It writes clear errors to the journal and does not
+# block the boot.
 set -u
 
 KUBECTL=/usr/local/bin/kubectl
@@ -18,9 +21,10 @@ REAPED_TOTAL=0     # corpses swept this boot, accumulated across reap cycles
 
 log() { echo "[$TAG] $*"; }
 
-# kube-ovn's load-bearing workloads, keyed by each workload's "app" pod
-# label (same set as ruddervirt-setup's k3s.KubeOvnCoreWorkloads).
-# kube-ovn-pinger is a diagnostic sidecar and deliberately not waited on.
+# The kube-ovn workloads that the network needs, by the "app" pod label of
+# each workload. This is the same set as k3s.KubeOvnCoreWorkloads in
+# ruddervirt-setup. kube-ovn-pinger is a diagnostic side-car, and the script
+# does not wait for it, on purpose.
 CNI_WORKLOADS=(
   "daemonset/ovs-ovn ovs"
   "daemonset/kube-ovn-cni kube-ovn-cni"
@@ -41,10 +45,11 @@ wait_for_api() {
 }
 
 reap_corpses() {
-  # Any pod (any namespace) whose (init)container terminated with reason
-  # ContainerStatusUnknown and is no longer Running: it has no live
-  # containers, so force-delete is safe - the controllers recreate as needed.
-  # Succeeded pods (e.g. completed helm-install jobs) are left alone.
+  # Each pod, in any namespace, with an init container or container that
+  # terminated with the reason ContainerStatusUnknown and that is no longer
+  # Running. It has no live containers, so a force delete is safe. The
+  # controllers create new pods as necessary. The script does not remove
+  # Succeeded pods (for example completed helm-install jobs).
   local corpses ns name count
   corpses=$("$KUBECTL" get pods -A --no-headers \
       --field-selector=status.phase!=Running,status.phase!=Succeeded 2>/dev/null \
@@ -65,19 +70,21 @@ reap_corpses() {
 }
 
 sweep_failed() {
-  # Controller-owned pods ended in phase Failed with real termination records
-  # (exit codes) - the siblings of the ContainerStatusUnknown corpses: after a
-  # reboot/k3s restart, kubelet records a clean death for everything it could
-  # reconcile before dying, the controller replaces the pod, and the Failed
-  # object is never cleaned (kubelet's terminated-pod GC threshold is far too
-  # high to ever kick in). One wave per reboot, harmless but accumulating.
+  # Pods that a controller owns and that ended in phase Failed with real
+  # termination records (exit codes). They are the siblings of the
+  # ContainerStatusUnknown corpses. After a reboot or a k3s restart, kubelet
+  # records a clean stop for each pod that it could reconcile before it
+  # stopped. The controller replaces the pod, and nothing removes the Failed
+  # object, because the terminated-pod GC threshold of kubelet is much too
+  # high to start. There is one set of these pods after each reboot. They do
+  # no harm, but their number grows.
   #
-  # Deleting is safe: phase=Failed guarantees no live containers, and every
-  # Deployment/DaemonSet/StatefulSet pod is recreated if (and only if) the
-  # controller still needs it - a superseded dead pod is never resurrected.
-  # Job-owned pods are excluded (-l '!job-name'): the Job controller counts
-  # failed pods against backoffLimit and deleting an object can reset that
-  # accounting, causing bounded retries to loop forever.
+  # A delete is safe. phase=Failed means that there are no live containers.
+  # Each Deployment, DaemonSet, and StatefulSet pod comes back if, and only
+  # if, the controller still needs it. A replaced dead pod never comes back.
+  # The script leaves out pods that a Job owns (-l '!job-name'). The Job
+  # controller counts failed pods against backoffLimit, and a delete can
+  # reset that count. Then retries with a limit can loop forever.
   local failed ns name count
   failed=$("$KUBECTL" get pods -A -l '!job-name' --no-headers \
       --field-selector=status.phase=Failed 2>/dev/null)
@@ -97,13 +104,14 @@ sweep_failed() {
 }
 
 sweep_completed() {
-  # ReplicaSet-owned pods kubelet finalized as Succeeded when it re-adopts
-  # pods after a reboot - a controller pod can never "complete" under
-  # restartPolicy=Always in normal life, so Succeeded here means finalization
-  # residue from a restart wave, superseded by the controller's real pods.
-  # Deleting is safe for the same reasons as sweep_failed, and Job-owned pods
-  # are excluded likewise (their finished Job objects are the owner's domain,
-  # not a pod sweeper's).
+  # Pods that a ReplicaSet owns and that kubelet finalized as Succeeded when
+  # it adopted pods again after a reboot. Under restartPolicy=Always, a
+  # controller pod can never "complete" during usual operation. Thus
+  # Succeeded here means that the pod is left over from a restart, and the
+  # real pods of the controller replaced it. A delete is safe for the same
+  # reasons as in sweep_failed. The script also leaves out pods that a Job
+  # owns, because the owner of the finished Job objects manages them, not a
+  # pod sweeper.
   local succeeded ns name count
   succeeded=$("$KUBECTL" get pods -A -l '!job-name' --no-headers \
       --field-selector=status.phase=Succeeded 2>/dev/null)
@@ -129,20 +137,22 @@ sweep_all() {
 }
 
 wait_for_cni() {
-  # phase=Running-scoped wait, not `rollout status`: the latter reads the
-  # (possibly corpse-wedged) daemonset numberAvailable and can lie after a
-  # reboot.
+  # Wait for pods in phase Running, not with `rollout status`. `rollout
+  # status` reads the numberAvailable of the DaemonSet, which corpses can
+  # block, so it can be wrong after a reboot.
   #
-  # Loop with a reap on every cycle: the post-reboot reconcile burst can
-  # spawn corpses at any point in the convergence window, not just in the
-  # first seconds - e.g. a controller re-creating pods while kube-ovn is
-  # still coming up after a hard reboot. Each cycle reaps first, then
-  # checks which core workloads are Ready, and we only declare convergence
-  # after a cycle that required no further work.
-  # NB: under `set -u`, `local name` without `=` declares the variable UNSET
-  # in function scope, so the first ${done_workloads} read below would abort
-  # with "unbound variable" (203/EXEC-adjacent bash trap - observed in the
-  # field on the boot oneshot). The explicit ="" seeds the accumulated set.
+  # Remove corpses in each loop cycle. The reconcile burst after a reboot can
+  # make corpses at any time while the cluster becomes ready, not only in the
+  # first seconds. An example is a controller that creates pods again while
+  # kube-ovn is still starting after a hard reboot. Each cycle removes
+  # corpses first, then checks which core workloads are Ready. The cluster
+  # counts as ready only after a cycle that needed no more work.
+  #
+  # Note: under `set -u`, `local name` without `=` declares the variable as
+  # unset in the function. The first read of ${done_workloads} below then
+  # stops the script with "unbound variable". This bash problem occurred on
+  # real hosts with the boot unit. The explicit ="" sets the start value of
+  # the set.
   local deadline=$((SECONDS + CNI_DEADLINE)) w kind sel done_workloads="" done_count=0
   while :; do
     sweep_all
@@ -159,10 +169,10 @@ wait_for_cni() {
         done_count=$((done_count + 1))
       fi
     done
-    # Count entries, not words: each workload id "$w" is "kind selector"
-    # (two words), so `set -- $done_workloads; (( $# == N ))` never holds
-    # (2N words) and the wait would always burn CNI_DEADLINE even with all
-    # core workloads Ready.
+    # Count entries, not words. Each workload ID "$w" is "kind selector",
+    # which is two words. Thus `set -- $done_workloads; (( $# == N ))` is
+    # never true (there are 2N words), and the wait always uses all of
+    # CNI_DEADLINE, also when all core workloads are Ready.
     if (( done_count == ${#CNI_WORKLOADS[@]} )); then
       return 0
     fi
@@ -175,12 +185,13 @@ wait_for_cni() {
 }
 
 main() {
-  # --reap-only: single sweep, no API/CNI waits - the timer unit's mode. A
-  # k3s/containerd restart (ruddervirt-setup re-run, crash-restart, ...)
-  # kills containers outside the boot window, so a low-frequency sweep that
-  # runs indefinitely catches what the boot oneshot can't (it exits once
-  # CNI converges). API-down is a silent no-op: reap_corpses just finds
-  # nothing.
+  # --reap-only: one sweep, with no wait for the API or the CNI. The timer
+  # unit uses this mode. A k3s or containerd restart (a new run of
+  # ruddervirt-setup, a crash restart, or other cause) stops containers
+  # outside the boot period. Thus a sweep at a low frequency that runs
+  # forever finds what the boot unit cannot find, because the boot unit exits
+  # after the CNI is ready. When the API is down, the sweep does nothing and
+  # shows no message, because reap_corpses finds nothing.
   if [ "${1:-}" = "--reap-only" ]; then
     log "starting stale-pod sweep (timer)"
     sweep_all

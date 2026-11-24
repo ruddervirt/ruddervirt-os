@@ -4,8 +4,8 @@ package tui
 
 import "strings"
 
-// bigTitleGlyphs is a 5-row block-letter font, defined only for the
-// letters "RUDDERVIRT" actually needs.
+// bigTitleGlyphs is a block-letter font with 5 rows. It has only the letters
+// that "RUDDERVIRT" needs.
 var bigTitleGlyphs = map[rune][5]string{
 	'R': {"████ ", "█   █", "████ ", "█  █ ", "█   █"},
 	'U': {"█   █", "█   █", "█   █", "█   █", " ███ "},
@@ -18,14 +18,14 @@ var bigTitleGlyphs = map[rune][5]string{
 
 const bigTitleText = "RUDDERVIRT"
 
-// bigTitleWidth is BigTitle's rendered column width - each glyph is 5
-// columns wide with a 1-column gap between letters and none trailing.
+// bigTitleWidth is the width in columns of BigTitle. Each glyph is 5 columns
+// wide, with a gap of 1 column between letters and no gap at the end.
 var bigTitleWidth = len(bigTitleText)*6 - 1
 
-// BigTitle renders the home screen's masthead as a big block-letter banner
-// when the terminal is wide enough, else falls back to the plain bold title
-// used by every other screen. termWidth 0 (no tea.WindowSizeMsg yet) is
-// treated as plenty wide, matching this package's other width defaults.
+// BigTitle renders the title of the home screen as a large block-letter
+// banner when the terminal is wide enough. If not, it uses the plain bold
+// title of the other screens. termWidth 0 (no tea.WindowSizeMsg yet) counts
+// as wide enough, like the other width defaults in this package.
 func BigTitle(termWidth int) string {
 	if termWidth > 0 && termWidth < bigTitleWidth+4 {
 		return TitleStyle.Render("RudderVirt")

@@ -1,8 +1,9 @@
-# OpenEBS LVM LocalPV (node-local block storage, no cross-node replication)
-# - alternative to Rook-Ceph, see manifests/rook-ceph and manifests/longhorn
-# for the other engine choices. Only the LVM engine is enabled; the umbrella
-# chart's other engines (Mayastor, ZFS LocalPV, Hostpath) are turned off so
-# only the LVM CSI driver and its controller/node components get deployed.
+# OpenEBS LVM LocalPV: block storage on each node, with no replication
+# between nodes. It is an alternative to Rook-Ceph. See manifests/rook-ceph
+# and manifests/longhorn for the other engines. Only the LVM engine is on.
+# The other engines of the umbrella chart (Mayastor, ZFS LocalPV, Hostpath)
+# are off, so only the LVM CSI driver and its controller and node components
+# are deployed.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -27,23 +28,26 @@ spec:
         mayastor:
           enabled: false
 
-    # 4.4.0+ bundles an optional Loki/Alloy logging stack, on by default -
-    # keep it off, it's unrelated to LVM-LocalPV storage.
+    # Version 4.4.0 and later include an optional Loki/Alloy logging stack,
+    # which is on by default. Keep it off, because it is not related to
+    # LVM-LocalPV storage.
     loki:
       enabled: false
     alloy:
       enabled: false
 
     # snapshot-controller.yaml already owns the shared CSI VolumeSnapshot
-    # CRDs (see ruddervirt-setup/k3s.go's prepareK3sStep) - openebs-crds must not try to
-    # install/own them too, or helm's ownership-annotation check fails.
+    # CRDs (see PrepareK3sStep in internal/k3s/k3s.go). openebs-crds must not
+    # also install or own them, or the ownership-annotation check of helm
+    # fails.
     openebs-crds:
       csi:
         volumeSnapshots:
           enabled: false
 
-    # Only run the LVM CSI node plugin on nodes labeled ruddervirt=metal -
-    # same restriction rook-ceph and longhorn apply to their own components.
+    # Run the LVM CSI node plugin only on nodes with the label
+    # ruddervirt=metal. rook-ceph and longhorn apply the same limit to their
+    # components.
     lvm-localpv:
       lvmNode:
         nodeSelector:

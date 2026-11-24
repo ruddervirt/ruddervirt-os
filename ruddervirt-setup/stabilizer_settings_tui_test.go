@@ -15,12 +15,13 @@ import (
 	"ruddervirt-setup/internal/stabilizer/settings"
 )
 
-// deploymentJSON/helmChartJSON/baseAppliedEnv duplicate
-// internal/stabilizer/settings's own cli_test.go fixtures of the same name -
-// kept independent rather than exported from production code purely for
-// test fixtures, same reasoning as cmdContains/hasField (status_bridge_test.go).
+// deploymentJSON, helmChartJSON, and baseAppliedEnv are copies of the
+// fixtures with the same names in cli_test.go of
+// internal/stabilizer/settings. They are separate copies, because production
+// code must not export functions only for test fixtures. cmdContains and
+// hasField (status_bridge_test.go) are copies for the same reason.
 
-// deploymentJSON builds a fake `kubectl get deploy stabilizer -o json`
+// deploymentJSON makes a fake `kubectl get deploy stabilizer -o json`
 // response with the given container env vars.
 func deploymentJSON(env map[string]string) string {
 	var b strings.Builder
@@ -43,9 +44,9 @@ func helmChartJSON(values map[string]any) string {
 	return string(out)
 }
 
-// baseAppliedEnv is a full set of applied SETTING_* values matching every
-// vendored setting's default, plus a fixed HELM_CHART_NAMESPACE/NAME pair -
-// the steady-state, fully-settled starting point most tests build on.
+// baseAppliedEnv is a full set of applied SETTING_* values that match the
+// default of each setting, with a fixed HELM_CHART_NAMESPACE and
+// HELM_CHART_NAME. It is the steady starting state for most tests.
 func baseAppliedEnv() map[string]string {
 	return map[string]string{
 		"HELM_CHART_NAMESPACE":                    "kube-system",
@@ -87,9 +88,9 @@ func TestLoadStabilizerSettingsStateCmd(t *testing.T) {
 		t.Errorf("helmChartNamespace = %q, want kube-system", got.state.HelmChartNamespace)
 	}
 
-	// tuiKubectlExec must go through the interactive-sudo runPrivileged
-	// path (not settingsKubectl's deliberately-unprivileged one) - a plain
-	// -n-less "sudo" prefix (vs "sudo -n") confirms which path ran.
+	// tuiKubectlExec must use interactive sudo through exec.RunPrivileged,
+	// not the path of settingsKubectl, which has no privilege on purpose. A
+	// plain "sudo" prefix with no -n (not "sudo -n") shows which path ran.
 	if r.Calls == nil {
 		t.Fatal("no calls recorded")
 	}
@@ -301,12 +302,12 @@ func TestStabilizerSettingsApplySteps(t *testing.T) {
 	})
 
 	t.Run("step 2 never hard-fails on a job-completion-wait timeout - the patch already landed", func(t *testing.T) {
-		// Regression test: k3s's helm-controller replaces (rather than
-		// patches) the existing helm-install-<name> Job on a spec change,
-		// which can take a while (see
-		// waitForStabilizerRolloutStep's doc comment) - a timeout here used
-		// to be reported as a flat "Failed" even though step 1's merge patch
-		// had already committed. Must now be reported as done, not failed.
+		// Regression test: on a spec change, the k3s helm-controller
+		// replaces the existing helm-install-<name> Job and does not patch
+		// it. This can take a long time (see the doc comment of
+		// waitForStabilizerRolloutStep). A timeout here was reported as
+		// "Failed", but the merge patch of step 1 was already committed. It
+		// must now be reported as done, not failed.
 		var sawDeployWait bool
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			switch {
@@ -332,8 +333,8 @@ func TestStabilizerSettingsApplySteps(t *testing.T) {
 	})
 
 	t.Run("step 2 never hard-fails when the helm-install job never shows up in time", func(t *testing.T) {
-		// Same regression as above, but for the OTHER half of the replace
-		// dance: the job never even appears within the poll window.
+		// The same regression as above, for the other half of the
+		// replacement: the job does not appear in the poll time.
 		step := waitForStabilizerRolloutStepWithPoll("kube-system", "stabilizer", 2, time.Millisecond)
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			return exectest.Outcome{Out: []byte("not found"), Err: exectest.ErrFake} // job never appears

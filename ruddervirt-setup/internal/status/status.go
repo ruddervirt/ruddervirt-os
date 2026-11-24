@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package status holds the pure data-fetch half of the former status.go/
-// hoststats.go - probing systemd/kubectl for the home screen's "Services"
-// and "System" summaries, with zero rendering/model coupling. Presentation
-// lives in internal/tui/render.go instead, since domain packages must never
-// import internal/tui - see that file's doc comment.
+// Package status fetches the data for the "Services" and "System" summaries
+// of the home screen. It probes systemd and kubectl, and it has no rendering
+// or model code. The display code is in internal/tui/render.go, because
+// domain packages must never import internal/tui. See the doc comment of
+// that file.
 package status
 
 import (
@@ -21,23 +21,23 @@ import (
 	"ruddervirt-setup/internal/storage"
 )
 
-// StatusCheckTimeout bounds every check below - short enough that a
-// slow/unreachable API can't make the home screen feel stuck (these run as
-// a background tea.Cmd). Padded past each kubectl call's own --timeout=1s
-// so process-startup/TLS overhead alone can't read as a cancelled failure.
-// Exported: package main's aileron_bridge.go (stabilizerChartPresent) needs
-// this too.
+// StatusCheckTimeout is the time limit for each check below. It is short, so
+// a slow or unreachable API does not make the home screen look stuck. These
+// checks run as a background tea.Cmd. It is longer than the --timeout=1s of
+// each kubectl call, so the startup and TLS time of the process alone does
+// not look like a cancelled failure. It is exported, because
+// aileron_bridge.go in package main (stabilizerChartPresent) also needs it.
 const StatusCheckTimeout = 5 * time.Second
 
-// ServiceStatus is one row of the home screen's "Services" summary.
+// ServiceStatus is one row of the "Services" summary of the home screen.
 type ServiceStatus struct {
 	Name  string
 	State string
 }
 
-// nonInteractiveSucceeds runs a bounded, non-interactive command and
-// reports only whether it exited clean - the plain existence/readiness
-// probe every check below needs.
+// nonInteractiveSucceeds runs a non-interactive command with a time limit
+// and reports only whether it exited with success. Each check below needs
+// this plain probe for existence or readiness.
 func nonInteractiveSucceeds(name string, args ...string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
 	defer cancel()
@@ -45,25 +45,26 @@ func nonInteractiveSucceeds(name string, args ...string) bool {
 }
 
 // K3sServiceActive reports whether the k3s.service systemd unit is active.
-// This is a mandatory gate before trusting ANY kubectl call, not just an
-// optimization: before k3s is installed, /usr/local/bin/k3s is a
-// placeholder text file with no `#!` shebang (see server.bu) - POSIX
-// shell's ENOEXEC fallback silently treats it as a no-op script, so
-// `kubectl` (which execs through that wrapper) reports a false SUCCESS
-// instead of "k3s not found". Checking k3s.service first prevents that
-// placeholder from ever being mistaken for a present/ready resource.
-// Exported: internal/stabilizer's adopt.go and package main's
-// stabilizer_bridge.go need this too.
+//
+// Each kubectl call must check this first. It is not only an optimization.
+// Before k3s is installed, /usr/local/bin/k3s is a placeholder text file
+// with no `#!` shebang (see server.bu). The ENOEXEC fallback of the POSIX
+// shell runs it as an empty script. Thus `kubectl`, which runs through that
+// wrapper, reports a false success, and not "k3s not found". The check of
+// k3s.service prevents a wrong result from the placeholder.
+//
+// It is exported, because adopt.go in internal/stabilizer and
+// stabilizer_bridge.go in package main also need it.
 func K3sServiceActive() bool {
 	return nonInteractiveSucceeds("/usr/bin/systemctl", "is-active", "--quiet", "k3s.service")
 }
 
-// HaveNonInteractiveSudo reports whether a cached sudo ticket lets
-// nonInteractiveSucceeds's checks reach kubectl/systemctl - if not (fresh
-// boot, expired ticket), every check below would fail identically, so
-// callers short-circuit to "unknown" instead of waiting out each timeout.
-// Exported: package main's aileron_bridge.go (stabilizerChartPresent) needs
-// this too.
+// HaveNonInteractiveSudo reports whether a cached sudo ticket lets the
+// checks of nonInteractiveSucceeds run kubectl and systemctl. If not (a new
+// boot or an expired ticket), each check below fails in the same way. Thus
+// callers report "unknown" immediately and do not wait for each timeout. It
+// is exported, because aileron_bridge.go in package main
+// (stabilizerChartPresent) also needs it.
 func HaveNonInteractiveSudo() bool {
 	if os.Getuid() == 0 {
 		return true
@@ -73,16 +74,16 @@ func HaveNonInteractiveSudo() bool {
 	return exec.DefaultRunner.Run(ctx, "sudo", "-n", "true") == nil
 }
 
-// FetchServiceStatuses is the synchronous body of package main's
-// fetchServiceStatusesCmd, split out so it's callable without a running
-// tea.Program (e.g. tests). Returns nil rather than probing
-// systemctl/kubectl if the operator has never run "configure" - nothing
-// meaningful to report on a fresh system.
+// FetchServiceStatuses is the synchronous body of fetchServiceStatusesCmd in
+// package main. It is a separate function, so code can call it without a
+// running tea.Program, for example in tests. If the operator never ran
+// "configure", it returns nil and does not probe systemctl or kubectl,
+// because a new system has nothing useful to report.
 //
-// engine is cfg.Storage.Engine; configSaved/stabilizerPresent are injected
-// (config.ConfigSaved, and stabilizerChartPresent, aileron_bridge.go) since
-// this package can't import package main - see its fetchServiceStatuses
-// adapter.
+// engine is cfg.Storage.Engine. configSaved and stabilizerPresent come from
+// the caller (config.ConfigSaved and stabilizerChartPresent in
+// aileron_bridge.go), because this package cannot import package main. See
+// the fetchServiceStatuses adapter in package main.
 func FetchServiceStatuses(engine string, configSaved func() bool, stabilizerPresent func() bool) []ServiceStatus {
 	if !configSaved() {
 		return nil
@@ -98,8 +99,8 @@ func FetchServiceStatuses(engine string, configSaved func() bool, stabilizerPres
 		return out
 	}
 
-	// No cached sudo ticket - every check would fail identically (each
-	// burning StatusCheckTimeout), so report unknown up front.
+	// There is no cached sudo ticket. Each check fails in the same way and
+	// uses all of StatusCheckTimeout, so report "unknown" now.
 	if !HaveNonInteractiveSudo() {
 		return unknown()
 	}
@@ -117,28 +118,30 @@ func FetchServiceStatuses(engine string, configSaved func() bool, stabilizerPres
 
 	statuses := []ServiceStatus{{Name: "k3s", State: "running"}}
 
-	// Probed per-workload as "are its live pods Ready", NOT as `rollout
-	// status` (what k3s.go's install-time waitForKubeOvnHealthy uses). The
-	// two look interchangeable but aren't, and only the install path can
-	// safely ask about rollouts.
+	// This probe asks for each workload whether its live pods are Ready. It
+	// does not use `rollout status`, which waitForKubeOvnHealthy in k3s.go
+	// uses at install time. The two look the same, but they are not, and
+	// only the install path can safely ask about rollouts.
 	//
 	// A graceful node shutdown (shutdownGracePeriod, /etc/kubelet.config)
-	// has kubelet reject every pod the controllers keep recreating on the
-	// way down, marking each Failed/NodeShutdown - one reboot can leave
-	// >100 such corpses, and nothing reaps them at k3s's default
-	// terminated-pod-gc-threshold. DaemonSet status is then permanently
-	// wrong: the DaemonSet controller grades a node by whichever of its
-	// pods sorts first by creation timestamp, WITHOUT filtering terminal
-	// ones, so .status.numberAvailable (exactly what `rollout status`
-	// reads) can sit at 0 forever while the real pod is Ready. Deployments
-	// escape this only because the ReplicaSet controller runs its pod list
-	// through FilterActivePods first - so this bit the two DaemonSets here
-	// and reported a healthy CNI as "not ready" until the next reinstall.
+	// makes kubelet reject each pod that the controllers create again during
+	// the shutdown. kubelet marks each pod Failed/NodeShutdown. One reboot
+	// can leave more than 100 of these corpses (dead pods), and nothing
+	// removes them at the default terminated-pod-gc-threshold of k3s.
 	//
-	// status.phase=Running excludes the corpses outright. It still fails
-	// closed: a component that is genuinely down matches no Running pods,
-	// and `kubectl wait` exits non-zero ("no matching resources found")
-	// rather than vacuously passing on an empty set.
+	// Then the DaemonSet status stays wrong. The DaemonSet controller grades
+	// a node by the pod that sorts first by creation time, and it does not
+	// filter out terminated pods. Thus .status.numberAvailable, which
+	// `rollout status` reads, can stay at 0 while the real pod is Ready.
+	// Deployments do not have this problem, because the ReplicaSet
+	// controller filters its pod list with FilterActivePods first. Thus the
+	// problem hit the two DaemonSets here, and a healthy CNI showed as "not
+	// ready" until the next reinstall.
+	//
+	// status.phase=Running removes the corpses. The check still fails safe.
+	// A component that is really down has no Running pods, and `kubectl
+	// wait` exits with an error ("no matching resources found"). It does not
+	// pass on an empty set.
 	kubeOvnReady := true
 	for _, w := range k3s.KubeOvnCoreWorkloads {
 		if !nonInteractiveSucceeds(kubectlBin, "-n", "kube-system", "wait", "--for=condition=Ready",
@@ -154,18 +157,18 @@ func FetchServiceStatuses(engine string, configSaved func() bool, stabilizerPres
 		State: readyState(storageEngineReady(kubectlBin, engine)),
 	})
 
-	// KubeVirt's and CDI's own operators set condition=Available once fully
-	// rolled out - both must be true for the combined "kubevirt" row here.
+	// The KubeVirt and CDI operators set condition=Available after the full
+	// rollout. Both must be true for the combined "kubevirt" row here.
 	kubevirtReady := nonInteractiveSucceeds(kubectlBin, "-n", "kubevirt", "wait", "--for=condition=Available", "kubevirt/kubevirt", "--timeout=1s") &&
 		nonInteractiveSucceeds(kubectlBin, "wait", "--for=condition=Available", "cdi/cdi", "--timeout=1s")
 	statuses = append(statuses, ServiceStatus{Name: "kubevirt", State: readyState(kubevirtReady)})
 
 	statuses = append(statuses, ServiceStatus{Name: "aileron", State: readyState(AileronReady(kubectlBin))})
 
-	// Only shown for a stabilizer-managed install (see stabilizerPresent,
-	// aileron_bridge.go's stabilizerChartPresent) - a plain self-hosted node
-	// has no "stabilizer" Deployment, so unconditionally waiting on it would
-	// read as permanently "not ready" for everyone else.
+	// This row shows only for an install that stabilizer manages (see
+	// stabilizerPresent, and stabilizerChartPresent in aileron_bridge.go). A
+	// plain self-hosted node has no "stabilizer" Deployment. A wait for it
+	// on all nodes shows "not ready" forever for those nodes.
 	if stabilizerPresent() {
 		statuses = append(statuses, ServiceStatus{Name: "stabilizer", State: readyState(stabilizerReady(kubectlBin))})
 	}
@@ -173,29 +176,29 @@ func FetchServiceStatuses(engine string, configSaved func() bool, stabilizerPres
 	return statuses
 }
 
-// stabilizerReady reports whether the stabilizer Deployment - alongside
-// Aileron's own, in the same ruddervirt-system namespace - has become
-// Available.
+// stabilizerReady reports whether the stabilizer Deployment is Available. It
+// is in the same ruddervirt-system namespace as the Aileron Deployment.
 func stabilizerReady(kubectlBin string) bool {
 	return nonInteractiveSucceeds(kubectlBin, "-n", "ruddervirt-system", "wait", "--for=condition=Available", "deployment.apps/stabilizer", "--timeout=1s")
 }
 
-// AileronReady reports whether Aileron itself is up, not just whether
-// ruddervirt-setup's own install succeeded. Waiting on the
-// "helm-install-aileron" Job (applyAileron, aileron_bridge.go) only reflects
-// that install; once a "stabilizer" HelmChart takes over Aileron's
-// management, that Job may no longer exist, which would wrongly read as
-// permanently "not ready". Waiting on the Deployment directly (in
-// ruddervirt-system, aileron-helmchart.yaml's targetNamespace) works either
-// way, regardless of which chart put it there. Exported:
-// internal/stabilizer's adopt.go and package main's stabilizer_bridge.go
-// need this too.
+// AileronReady reports whether Aileron is running, not only whether the
+// install of ruddervirt-setup succeeded. A wait for the
+// "helm-install-aileron" Job (applyAileron, aileron_bridge.go) shows only
+// that install. After a "stabilizer" HelmChart manages Aileron, that Job can
+// be gone, and the result is "not ready" forever. A wait for the Deployment
+// directly (in ruddervirt-system, the targetNamespace of
+// aileron-helmchart.yaml) works in both cases, for each chart that installed
+// it.
+//
+// It is exported, because adopt.go in internal/stabilizer and
+// stabilizer_bridge.go in package main also need it.
 func AileronReady(kubectlBin string) bool {
 	return nonInteractiveSucceeds(kubectlBin, "-n", "ruddervirt-system", "wait", "--for=condition=Available", "deployment.apps/aileron", "--timeout=1s")
 }
 
-// storageEngineReady mirrors internal/k3s's applyStorageEngine per-engine
-// readiness signal, just probed instantly instead of blocked on.
+// storageEngineReady uses the same readiness signal for each engine as
+// applyStorageEngine in internal/k3s. It probes once and does not wait.
 func storageEngineReady(kubectlBin, engine string) bool {
 	switch engine {
 	case "rook-ceph":
@@ -209,10 +212,10 @@ func storageEngineReady(kubectlBin, engine string) bool {
 	}
 }
 
-// storageEngineCapacity asks the storage engine itself how much space is
-// left for VM data, unlike statfs("/") (this home screen's old approach):
-// for rook-ceph there is no root-fs equivalent at all, since bluestore OSDs
-// consume the raw partition directly, never mounted.
+// storageEngineCapacity asks the storage engine how much space is free for
+// VM data. statfs("/") is not correct for this. For rook-ceph, there is no
+// root file system to measure, because the bluestore OSDs use the raw
+// partition directly and never mount it.
 func storageEngineCapacity(kubectlBin, engine string) (freeGiB, totalGiB float64, ok bool) {
 	switch engine {
 	case "rook-ceph":
@@ -226,9 +229,9 @@ func storageEngineCapacity(kubectlBin, engine string) (freeGiB, totalGiB float64
 	}
 }
 
-// cephClusterCapacity reads the CephCluster CR's capacity summary - the
-// rook operator periodically populates status.ceph.capacity from `ceph df`,
-// so this needs nothing beyond a single kubectl get.
+// cephClusterCapacity reads the capacity summary of the CephCluster CR. The
+// rook operator fills status.ceph.capacity from `ceph df` at intervals, so
+// one kubectl get is sufficient.
 func cephClusterCapacity(kubectlBin string) (freeGiB, totalGiB float64, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
 	defer cancel()
@@ -249,9 +252,10 @@ func cephClusterCapacity(kubectlBin string) (freeGiB, totalGiB float64, ok bool)
 	return avail / bytesPerGiB, total / bytesPerGiB, true
 }
 
-// longhornNodeList is the handful of nodes.longhorn.io CR fields
-// longhornCapacity needs - each node's disks report capacity under
-// status.diskStatus, summed across nodes/disks for a cluster-wide total.
+// longhornNodeList holds the few fields of the nodes.longhorn.io CR that
+// longhornCapacity needs. The disks of each node report capacity under
+// status.diskStatus. The function adds them for all nodes and disks to get a
+// cluster-wide total.
 type longhornNodeList struct {
 	Items []struct {
 		Status struct {
@@ -287,17 +291,18 @@ func longhornCapacity(kubectlBin string) (freeGiB, totalGiB float64, ok bool) {
 	return float64(freeBytes) / bytesPerGiB, float64(totalBytes) / bytesPerGiB, true
 }
 
-// openebsVGCapacity reads the LVM thin pool's size and data usage.
-// vg_free/vg_size (the VG's unallocated space) was tried first but is wrong
-// for a thin pool: prepareOpenEBSDevice allocates the pool as 95%VG up
-// front, so vg_free reads ~5% free on a brand-new install regardless of
-// actual usage. The pool LV's data_percent tracks real usage instead;
-// lv_size (the 95%VG) is the real ceiling for VM data.
+// openebsVGCapacity reads the size and the data usage of the LVM thin pool.
 //
-// The LVM LocalPV CSI driver has no capacity API, and the VG already lives
-// on this host, so no cluster round-trip is needed. --units b sidesteps
-// LVM's binary-vs-decimal GiB/GB ambiguity by asking for exact bytes
-// (data_percent isn't a size field, so --units doesn't touch it).
+// vg_free and vg_size (the space in the VG that is not allocated) are wrong
+// for a thin pool. prepareOpenEBSDevice allocates 95% of the VG to the pool
+// at the start. Thus vg_free shows about 5% free on a new install, for any
+// real usage. The data_percent of the pool LV shows the real usage, and
+// lv_size (95% of the VG) is the real limit for VM data.
+//
+// The LVM LocalPV CSI driver has no capacity API, and the VG is already on
+// this host, so no cluster call is necessary. --units b asks for exact
+// bytes, so the binary or decimal meaning of GiB and GB does not matter.
+// data_percent is not a size field, so --units does not change it.
 func openebsVGCapacity() (freeGiB, totalGiB float64, ok bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
 	defer cancel()

@@ -12,8 +12,8 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// testMsg/testWrap/drainTestStrings stand in for package main's own
-// exec.StepMsg type/wrapper/drain helper.
+// testMsg, testWrap, and drainTestStrings replace the exec.StepMsg type, the
+// wrapper, and the drain helper of package main.
 type testMsg string
 
 func testWrap(line string) exec.StepMsg { return testMsg(line) }
@@ -32,8 +32,9 @@ func drainTestStrings(ch chan exec.StepMsg) []string {
 	}
 }
 
-// testWritePrivileged mirrors internal/config.WritePrivileged (temp file
-// plus a privileged mkdir -p/mv) so tests see the same "mv" command shape.
+// testWritePrivileged copies the behavior of internal/config.WritePrivileged
+// (a temporary file, then a privileged mkdir -p and mv). Thus the tests see
+// the same "mv" command shape.
 func testWritePrivileged(path string, data []byte) error {
 	tmp, err := os.CreateTemp("", "ruddervirt-setup-manifests-test-*")
 	if err != nil {
@@ -141,10 +142,10 @@ func TestWriteManifestFile(t *testing.T) {
 	})
 }
 
-// TestManifestVersionPlaceholders guards against a manual YAML edit (e.g. a
-// typo'd placeholder) silently leaving spec.version as a literal string
-// instead of a real chart version, which helm-controller would then fail
-// to resolve.
+// TestManifestVersionPlaceholders finds a manual YAML edit error, for
+// example a wrong placeholder name. Without the test, spec.version stays a
+// literal string and not a real chart version, and helm-controller cannot
+// resolve it.
 func TestManifestVersionPlaceholders(t *testing.T) {
 	cases := []struct {
 		file        string
@@ -164,10 +165,10 @@ func TestManifestVersionPlaceholders(t *testing.T) {
 	}
 }
 
-// TestStabilizerHelmChartPlaceholders guards the stabilizer HelmChart's
-// valuesContent: every placeholder applyStabilizer substitutes must be
-// present, including the vncAuthProxy ingress host, which the chart
-// `required`s and has no default for (the install aborts without it).
+// TestStabilizerHelmChartPlaceholders tests the valuesContent of the
+// stabilizer HelmChart. Each placeholder that applyStabilizer replaces must
+// be there. This includes the vncAuthProxy ingress host, which the chart
+// marks as `required` with no default. The install stops without it.
 func TestStabilizerHelmChartPlaceholders(t *testing.T) {
 	data, err := manifestsFS.ReadFile("manifests/stabilizer-helmchart.yaml")
 	if err != nil {

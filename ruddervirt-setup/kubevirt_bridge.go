@@ -12,12 +12,13 @@ import (
 	"ruddervirt-setup/internal/versions"
 )
 
-// resolveKubeVirtVersion/resolveCDIVersion return cfg's configured versions,
-// or the defaults if unset - shared by downloadKubeVirtCDIManifestsStep and
-// planKubeVirtCDIDownload so the two can never disagree on "desired". Kept
-// here (not internal/kubevirt) since downloadKubeVirtCDIManifestsStep below
-// constructs package main's stepDoneMsg directly - same reasoning as
-// k3s_bridge.go's resolveK3sVersion.
+// resolveKubeVirtVersion and resolveCDIVersion return the configured
+// versions in cfg, or the defaults if they are not set.
+// downloadKubeVirtCDIManifestsStep and planKubeVirtCDIDownload both use
+// them, so the two always agree about the desired version. They are here and
+// not in internal/kubevirt, because downloadKubeVirtCDIManifestsStep below
+// makes the stepDoneMsg of package main directly. resolveK3sVersion in
+// k3s_bridge.go is here for the same reason.
 func resolveKubeVirtVersion(cfg config.Config) string {
 	v := strings.TrimSpace(cfg.Versions.KubeVirt)
 	if v == "" {
@@ -34,9 +35,9 @@ func resolveCDIVersion(cfg config.Config) string {
 	return v
 }
 
-// downloadKubeVirtCDIManifestsStep/planKubeVirtCDIDownload adapt
-// internal/kubevirt's Config-free functions to the installsteps.Step{Run,
-// Plan} shape (install_steps.go).
+// downloadKubeVirtCDIManifestsStep and planKubeVirtCDIDownload connect the
+// functions of internal/kubevirt, which do not use Config, to the
+// installsteps.Step{Run, Plan} shape (install_steps.go).
 func downloadKubeVirtCDIManifestsStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Downloading KubeVirt/CDI manifests"
 	kubevirtVersion := resolveKubeVirtVersion(cfg)

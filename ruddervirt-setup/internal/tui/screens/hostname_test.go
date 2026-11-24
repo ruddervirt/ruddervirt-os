@@ -30,9 +30,10 @@ func TestHostnameModelEnterWithEmptyInputSetsError(t *testing.T) {
 }
 
 func TestHostnameModelEnterWithValidInputSavesAndClearsError(t *testing.T) {
-	// setHostnameCmd's SetHostname shells out via exec.RunPrivileged - fake
-	// the runner so this doesn't run hostnamectl for real, and drain the
-	// returned cmd so its goroutine can't race a later test's runner swap.
+	// SetHostname in setHostnameCmd runs a command through
+	// exec.RunPrivileged. Fake the runner so the test does not run
+	// hostnamectl. Also run the returned cmd to the end, so its goroutine
+	// does not race with the runner change of a later test.
 	exectest.WithFakeRunner(&exectest.FakeRunner{}, func() {
 		m := HostnameModel{Input: textinput.New(), Error: "stale error"}
 		m.Input.SetValue("newhost.example.com")

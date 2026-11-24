@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package exectest provides a CommandRunner test double
-// (internal/exec.CommandRunner) shared by every Tier-2 test across this
-// module.
+// Package exectest provides a fake internal/exec.CommandRunner. All tests in
+// this module that fake shell commands use it.
 package exectest
 
 import (
@@ -15,24 +14,24 @@ import (
 	"ruddervirt-setup/internal/exec"
 )
 
-// ErrFake is a generic sentinel a FakeRunner's Respond function returns to
-// simulate a failed command, shared across every Tier-2 test.
+// ErrFake is a general error that a Respond function of a FakeRunner returns
+// to fake a failed command.
 var ErrFake = errors.New("fake: command failed")
 
-// Outcome is what a FakeRunner call returns for one invocation.
+// Outcome is the result of one FakeRunner call.
 type Outcome struct {
 	Out []byte
 	Err error
 }
 
-// FakeRunner is a exec.CommandRunner double shared by every Tier-2 test in
-// this module - see WithFakeRunner below.
+// FakeRunner is a fake exec.CommandRunner for tests. See WithFakeRunner
+// below.
 type FakeRunner struct {
 	mu    sync.Mutex
 	Calls []string
-	// Respond computes the outcome for a given executable+args. A nil
-	// Respond (or an unhandled command) defaults to Outcome{}, i.e.
-	// "succeeds with no output."
+	// Respond gives the outcome for an executable and its arguments. If
+	// Respond is nil or does not handle the command, the outcome is
+	// Outcome{}. This means "succeeds with no output".
 	Respond func(name string, args []string) Outcome
 }
 
@@ -79,8 +78,9 @@ func (f *FakeRunner) Stream(_ context.Context, lines chan<- string, name string,
 	return o.Err
 }
 
-// WithFakeRunner swaps exec.DefaultRunner for r during fn, always restoring
-// the original after - prevents a fake runner leaking into a later test.
+// WithFakeRunner replaces exec.DefaultRunner with r while fn runs. Then it
+// always puts the original back, so that a fake runner does not stay active
+// in a later test.
 func WithFakeRunner(r *FakeRunner, fn func()) {
 	orig := exec.DefaultRunner
 	exec.DefaultRunner = r
@@ -88,10 +88,10 @@ func WithFakeRunner(r *FakeRunner, fn func()) {
 	fn()
 }
 
-// CmdContains reports whether every one of substrs appears somewhere in
-// name+args joined by spaces - used by fake Respond functions to key off a
-// command's shape without hardcoding the exact sudo/-n wrapping the real
-// runner applies.
+// CmdContains reports whether each of substrs occurs in name and args,
+// joined by spaces. Fake Respond functions use it to identify a command.
+// Thus they do not need the exact sudo and -n wrapping that the real runner
+// adds.
 func CmdContains(name string, args []string, substrs ...string) bool {
 	line := strings.Join(append([]string{name}, args...), " ")
 	for _, s := range substrs {
@@ -102,9 +102,9 @@ func CmdContains(name string, args []string, substrs ...string) bool {
 	return true
 }
 
-// HasField reports whether tok appears as an exact space-separated token in
-// line - unlike CmdContains, which does substring matching and so would
-// wrongly match "add" inside "ipv4.addresses".
+// HasField reports whether tok is a full space-separated token in line.
+// CmdContains matches substrings, so it finds "add" in "ipv4.addresses".
+// HasField does not.
 func HasField(line, tok string) bool {
 	for _, f := range strings.Fields(line) {
 		if f == tok {

@@ -12,38 +12,38 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// StabilizerSettingsModel is the single-setting-change confirm+apply
-// screen's sub-model (screenStabilizerSettingsConfirm/Apply) - reached from
-// an ordinary Settings-table row once stabilizer is adopted (see
-// SettingsModel.Rows' StabilizerDef rows). The fourth screen group to wire
-// in internal/tui/pipeline's generic step-runner: Pipeline backs
-// screenStabilizerSettingsApply exactly the way InstallModel.Pipeline backs
-// screenInstall, for a freshly-built two-step pipeline (patch, then watch
-// the rollout - stabilizerSettingsApplySteps) instead of a static package
-// var.
+// StabilizerSettingsModel is the sub-model of the confirm and apply screens
+// for one setting change (screenStabilizerSettingsConfirm and
+// screenStabilizerSettingsApply). A usual Settings table row opens it after
+// stabilizer is adopted (see the StabilizerDef rows of SettingsModel.Rows).
+// Pipeline runs screenStabilizerSettingsApply in the same way that
+// InstallModel.Pipeline runs screenInstall. Here the pipeline is a new
+// pipeline with two steps (patch, then watch the rollout, from
+// stabilizerSettingsApplySteps), not a static package variable.
 //
-// Deliberately holds no Update method of its own -
-// screenStabilizerSettingsConfirm is reached from screenSettings' own
-// Enter dispatch (Picking/Editing branches, which validate the new value
-// against stabilizerSettingsState via resolveStabilizerSettingChange
-// before populating this struct's Pending* fields), and its own "yes"
-// submit launches Pipeline via pipeline.New - both stay in app.go, called
-// directly against this struct's fields, same convention as
-// SettingsModel/InstallModel.
+// It has no Update method, on purpose. The Enter dispatch of screenSettings
+// opens screenStabilizerSettingsConfirm (the Picking and Editing branches).
+// Those branches validate the new value against stabilizerSettingsState with
+// resolveStabilizerSettingChange before they fill the Pending* fields of
+// this struct. The "yes" of this screen starts Pipeline with pipeline.New.
+// Both stay in app.go, which uses the fields of this struct directly, like
+// for SettingsModel and InstallModel.
 //
-// stabilizerSettingsApplySteps/tuiKubectlExec/loadStabilizerSettingsStateCmd
-// (stabilizer_settings_tui.go) deliberately stay bridge functions in
-// package main rather than moving into internal/stabilizer/settings: they
-// build/launch a live pipeline (installsteps.Step values that shell out via
-// kubectl, including the privileged tuiKubectlExec strategy, which must
-// stay distinct from the CLI's unprivileged settingsKubectl) and, like
-// install_steps.go's installSteps var, are exercised directly by their own
-// package-main tests against exectest.FakeRunner - moving them wouldn't
-// reduce coupling, just relocate it.
+// stabilizerSettingsApplySteps, tuiKubectlExec, and
+// loadStabilizerSettingsStateCmd (stabilizer_settings_tui.go) stay bridge
+// functions in package main on purpose, and do not move into
+// internal/stabilizer/settings. They make and start a live pipeline. Its
+// installsteps.Step values run kubectl, also through the privileged
+// tuiKubectlExec, which must stay separate from settingsKubectl of the CLI,
+// which has no privilege. Like the installSteps variable in
+// install_steps.go, their own tests in package main use them directly with
+// exectest.FakeRunner. A move does not reduce the coupling. It only moves
+// it.
 type StabilizerSettingsModel struct {
-	// PendingDef/PendingValue/PendingCurrent hold one validated,
-	// not-yet-applied change from the Settings row's picker/free-text edit
-	// through screenStabilizerSettingsConfirm's "yes" to Pipeline.
+	// PendingDef, PendingValue, and PendingCurrent hold one validated change
+	// that is not applied yet. They carry it from the picker or free-text
+	// edit of the Settings row, through the "yes" of
+	// screenStabilizerSettingsConfirm, to Pipeline.
 	PendingDef     settings.StabilizerSettingDef
 	PendingValue   any
 	PendingCurrent any
@@ -53,10 +53,11 @@ type StabilizerSettingsModel struct {
 	Pipeline pipeline.Model
 }
 
-// ClearConfirm blanks and blurs ConfirmInput and clears ConfirmError,
-// leaving PendingDef/PendingValue/PendingCurrent/Pipeline untouched -
-// app.go calls this when Esc cancels screenStabilizerSettingsConfirm
-// straight back to Settings (Pipeline is already zero there).
+// ClearConfirm empties ConfirmInput, removes its focus, and clears
+// ConfirmError. It does not change PendingDef, PendingValue, PendingCurrent,
+// or Pipeline. app.go calls it when Esc cancels
+// screenStabilizerSettingsConfirm directly back to Settings (Pipeline is
+// already zero then).
 func (m StabilizerSettingsModel) ClearConfirm() StabilizerSettingsModel {
 	m.ConfirmInput.SetValue("")
 	m.ConfirmInput.Blur()
@@ -64,10 +65,10 @@ func (m StabilizerSettingsModel) ClearConfirm() StabilizerSettingsModel {
 	return m
 }
 
-// Reset clears every field back to its zero value, including
-// PendingDef/PendingValue/PendingCurrent/Pipeline (left untouched by
-// ClearConfirm above) - called by app.go's generic cross-group Esc handler
-// when abandoning a flow back to screenMenu.
+// Reset sets each field back to its zero value, also PendingDef,
+// PendingValue, PendingCurrent, and Pipeline, which ClearConfirm above does
+// not change. The general Esc handler in app.go calls it when it leaves a
+// flow and goes back to screenMenu.
 func (m StabilizerSettingsModel) Reset() StabilizerSettingsModel {
 	m = m.ClearConfirm()
 	m.PendingDef = settings.StabilizerSettingDef{}
@@ -94,8 +95,8 @@ func (m StabilizerSettingsModel) ViewConfirm() string {
 	return s
 }
 
-// ViewApply renders screenStabilizerSettingsApply - the running apply
-// pipeline itself - via pipeline.Model.View.
+// ViewApply renders screenStabilizerSettingsApply, the running apply
+// pipeline, with pipeline.Model.View.
 func (m StabilizerSettingsModel) ViewApply(visibleLines int) string {
 	return m.Pipeline.View(
 		fmt.Sprintf("Applying %s...", m.PendingDef.Key),

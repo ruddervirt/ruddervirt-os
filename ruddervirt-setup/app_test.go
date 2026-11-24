@@ -19,10 +19,10 @@ import (
 	"ruddervirt-setup/internal/tui/screens"
 )
 
-// TestMenuUpdateOpensUpdateVersionsScreen is a regression test for a bug
-// where selecting "update" from the main menu fell through to the generic
-// default label branch, just showing the literal text "update" as a
-// result instead of opening the Update screen.
+// TestMenuUpdateOpensUpdateVersionsScreen is a regression test for a bug.
+// When the operator selected "update" in the main menu, the code went to the
+// general default label branch. It showed only the text "update" as a result
+// and did not open the Update screen.
 func TestMenuUpdateOpensUpdateVersionsScreen(t *testing.T) {
 	m := model{current: screenMenu, menu: screens.MenuModel{Input: "update"}}
 
@@ -37,8 +37,9 @@ func TestMenuUpdateOpensUpdateVersionsScreen(t *testing.T) {
 	}
 }
 
-// TestMenuArrowNavigation confirms ↑/↓ move menu.Cursor (clamped, no wrap)
-// and Enter with no typed input submits whatever's highlighted.
+// TestMenuArrowNavigation makes sure that ↑ and ↓ move menu.Cursor within
+// its limits, with no wrap, and that Enter with no typed input submits the
+// highlighted item.
 func TestMenuArrowNavigation(t *testing.T) {
 	m := model{current: screenMenu}
 
@@ -56,17 +57,17 @@ func TestMenuArrowNavigation(t *testing.T) {
 		t.Fatalf("menu.Cursor after Down x%d = %d, want %d (clamped)", len(screens.MenuOrder)+2, m.menu.Cursor, len(screens.MenuOrder)-1)
 	}
 
-	// menu.Cursor is on "power options" (last item) - Enter with no typed
-	// input should submit it directly, same as typing "5"/"power options"
-	// would, landing on screenPowerOptions.
+	// menu.Cursor is on "power options" (the last item). Enter with no typed
+	// input must submit it directly, like typing "5" or "power options", and
+	// open screenPowerOptions.
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	if got := next.(model).current; got != screenPowerOptions {
 		t.Fatalf("current after Enter on \"power options\" = %v, want screenPowerOptions", got)
 	}
 }
 
-// TestMenuTypedInputWinsOverCursor confirms Enter prefers typed input over
-// the ↑/↓ cursor when both are present.
+// TestMenuTypedInputWinsOverCursor makes sure that Enter uses the typed
+// input and not the ↑/↓ cursor when both are present.
 func TestMenuTypedInputWinsOverCursor(t *testing.T) {
 	m := model{current: screenMenu, menu: screens.MenuModel{Input: "3", Cursor: 4}} // cursor on "power options", typed "3" (shell)
 
@@ -78,8 +79,8 @@ func TestMenuTypedInputWinsOverCursor(t *testing.T) {
 	}
 }
 
-// TestUpdateVersionsSelfUpdateRowStartsUpdateCheck confirms the Update
-// screen's ruddervirt-setup row (row 0) still delegates into the existing
+// TestUpdateVersionsSelfUpdateRowStartsUpdateCheck makes sure that the
+// ruddervirt-setup row of the Update screen (row 0) still opens the
 // self-update check flow.
 func TestUpdateVersionsSelfUpdateRowStartsUpdateCheck(t *testing.T) {
 	m := model{current: screenUpdateVersions, update: screens.UpdateModel{Cursor: 0}}
@@ -95,10 +96,11 @@ func TestUpdateVersionsSelfUpdateRowStartsUpdateCheck(t *testing.T) {
 	}
 }
 
-// TestUpdateVersionsApplyRowStartsInstallPlanning confirms the Update
-// screen's Apply-upgrades footer (one cursor position past the last real
-// row) reuses the same install pipeline Settings' Apply does, and remembers
-// its origin so canceling the confirmation returns to this screen.
+// TestUpdateVersionsApplyRowStartsInstallPlanning makes sure that the
+// Apply-upgrades footer of the Update screen (one cursor position after the
+// last real row) uses the same install pipeline as the Apply of Settings. It
+// also makes sure that the footer records its origin, so a cancel of the
+// confirmation goes back to this screen.
 func TestUpdateVersionsApplyRowStartsInstallPlanning(t *testing.T) {
 	m := model{current: screenUpdateVersions, cfg: config.DefaultConfig()}
 	m.update.Cursor = len(screens.UpdateRows())
@@ -117,10 +119,9 @@ func TestUpdateVersionsApplyRowStartsInstallPlanning(t *testing.T) {
 	}
 }
 
-// aileronVersionsRowCursor finds "versions.aileron"'s position in
-// screens.UpdateRows() - used instead of a hardcoded index so this test
-// doesn't silently start testing the wrong row if the field order ever
-// changes.
+// aileronVersionsRowCursor finds the position of "versions.aileron" in
+// screens.UpdateRows(). The test uses it and not a fixed index, so it does
+// not test the wrong row with no message if the field order changes.
 func aileronVersionsRowCursor(t *testing.T) int {
 	t.Helper()
 	for i, r := range screens.UpdateRows() {
@@ -132,12 +133,12 @@ func aileronVersionsRowCursor(t *testing.T) int {
 	return -1
 }
 
-// TestAileronVersionOnceStabilizerDetected confirms the Update screen's
-// "Aileron version" row stops being a hard, uneditable "managed by
-// stabilizer" lock once a HelmChart named "stabilizer" is detected, and
-// instead routes Enter into the guarded chart-version-change flow
-// (stabilizer_upgrade.go) - see the versions.aileron special-casing in
-// app.go/view.go.
+// TestAileronVersionOnceStabilizerDetected makes sure that the "Aileron
+// version" row of the Update screen is no longer locked as "managed by
+// stabilizer" after a HelmChart with the name "stabilizer" is detected.
+// Enter then opens the guarded chart-version-change flow
+// (internal/stabilizer/upgrade.go). See the special case for
+// versions.aileron in app.go and view.go.
 func TestAileronVersionOnceStabilizerDetected(t *testing.T) {
 	cursor := aileronVersionsRowCursor(t)
 
@@ -190,7 +191,7 @@ func TestAileronVersionOnceStabilizerDetected(t *testing.T) {
 		if !got.update.Picking {
 			t.Fatal("want the picker to open")
 		}
-		want := []string{"v1.4.0", "v1.3.0", "v1.2.3"} // v1.2.0 is below the declared 1.2.3 - excluded
+		want := []string{"v1.4.0", "v1.3.0", "v1.2.3"} // v1.2.0 is below the declared 1.2.3, so it is left out.
 		if len(got.update.PickOptions) != len(want) {
 			t.Fatalf("pick options = %v, want %v", got.update.PickOptions, want)
 		}
@@ -260,11 +261,11 @@ func TestAileronVersionOnceStabilizerDetected(t *testing.T) {
 	})
 
 	t.Run("confirm screen: typing \"yes\" launches the apply pipeline", func(t *testing.T) {
-		// pipeline.New starts step.Run in its own goroutine. Without a fake
-		// runner it would shell out for real; without draining cmd to
-		// stepDoneMsg, that goroutine could still be reading
-		// exec.DefaultRunner after this subtest returns, racing a later
-		// test's DefaultRunner swap (e.g. TestFetchVMCounts).
+		// pipeline.New starts step.Run on its own goroutine. Without a fake
+		// runner, it runs real commands. Without a drain of cmd to
+		// stepDoneMsg, that goroutine can still read exec.DefaultRunner
+		// after this subtest returns. It then races with the DefaultRunner
+		// change of a later test (for example TestFetchVMCounts).
 		exectest.WithFakeRunner(&exectest.FakeRunner{}, func() {
 			m := model{
 				current:                 screenStabilizerVersionConfirm,
@@ -307,8 +308,8 @@ func TestAileronVersionOnceStabilizerDetected(t *testing.T) {
 	})
 }
 
-// TestVersionFieldsNotInSettingsRows confirms the four component-version
-// fields moved out of Settings and onto the Update screen instead.
+// TestVersionFieldsNotInSettingsRows makes sure that the six
+// component-version fields are on the Update screen and not in Settings.
 func TestVersionFieldsNotInSettingsRows(t *testing.T) {
 	m := model{cfg: config.DefaultConfig()}
 	for _, r := range m.settings.Rows(m.cfg, m.cachedStabilizerDetected) {
@@ -335,13 +336,13 @@ func TestVersionFieldsNotInSettingsRows(t *testing.T) {
 	}
 }
 
-// passwordChangeModel builds a minimal model on screenPasswordChange,
-// mirroring the fields initialModel sets up for it - a regression fixture
-// for the "can't go back to fix a bad password without restarting" bug.
+// passwordChangeModel makes a small model on screenPasswordChange, with the
+// fields that initialModel sets for it. It is a regression fixture for the
+// bug "cannot go back to fix a bad password without a restart".
 //
-// Only the two cross-group-routing tests below (Esc-from-confirm and
-// Ctrl+S-skip, which transition m.current and touch other groups' fields)
-// stay here; screen-local Enter-validation tests moved to
+// Only the two tests below for routing between groups stay here: Esc from
+// confirm, and the Ctrl+S skip. They change m.current and use fields of
+// other groups. The local Enter validation tests of the screen are in
 // internal/tui/screens/password_test.go.
 func passwordChangeModel() model {
 	newInput := textinput.New()
@@ -379,11 +380,11 @@ func TestPasswordChangeEscFromConfirmGoesBackToNewField(t *testing.T) {
 	}
 }
 
-// TestPasswordChangeCtrlSSkipsToSettingsWithoutMarkingChanged confirms
-// Ctrl+S lets the operator into Settings without ever setting the default
-// password, and - deliberately - without recording PasswordChanged, so
-// the next "configure" entry asks again rather than silently treating the
-// well-known default password as acceptable going forward.
+// TestPasswordChangeCtrlSSkipsToSettingsWithoutMarkingChanged makes sure
+// that Ctrl+S opens Settings without a new password. It also makes sure, on
+// purpose, that it does not record PasswordChanged. Thus the next
+// "configure" entry asks again and does not accept the public default
+// password from then on.
 func TestPasswordChangeCtrlSSkipsToSettingsWithoutMarkingChanged(t *testing.T) {
 	m := passwordChangeModel()
 	m.cfg = config.DefaultConfig()
@@ -404,8 +405,9 @@ func TestPasswordChangeCtrlSSkipsToSettingsWithoutMarkingChanged(t *testing.T) {
 	}
 }
 
-// TestPowerOptionsDisconnectQuits confirms "power options" -> "Disconnect"
-// still just ends the TUI session, same as the old bare "logout" menu entry.
+// TestPowerOptionsDisconnectQuits makes sure that "power options" ->
+// "Disconnect" still only ends the TUI session, like the old "logout" menu
+// item.
 func TestPowerOptionsDisconnectQuits(t *testing.T) {
 	m := model{current: screenPowerOptions, power: screens.PowerModel{Cursor: 1}} // 1 = "Disconnect" (screens.PowerOrder)
 
@@ -414,10 +416,10 @@ func TestPowerOptionsDisconnectQuits(t *testing.T) {
 	}
 }
 
-// TestPowerOptionsRebootConfirmLaunchesPipeline confirms "power options" ->
-// "Reboot" requires typing "yes" before launching power.RebootSteps, and
-// that Esc before confirming cancels back to the options list without
-// running anything.
+// TestPowerOptionsRebootConfirmLaunchesPipeline makes sure that "power
+// options" -> "Reboot" requires "yes" before it starts power.RebootSteps. It
+// also makes sure that Esc before the confirm cancels back to the options
+// list and runs nothing.
 func TestPowerOptionsRebootConfirmLaunchesPipeline(t *testing.T) {
 	t.Run("Esc from the options list cancels back to the menu", func(t *testing.T) {
 		m := model{current: screenPowerOptions, power: screens.PowerModel{Cursor: 0}} // 0 = "Reboot"
@@ -444,9 +446,10 @@ func TestPowerOptionsRebootConfirmLaunchesPipeline(t *testing.T) {
 	})
 
 	t.Run("typing \"yes\" launches power.RebootSteps", func(t *testing.T) {
-		// Same fake-runner-and-drain reasoning as the stabilizer-version
-		// confirm test above: pipeline.New starts Run in its own goroutine,
-		// which would otherwise really shell out to systemctl.
+		// Use a fake runner and run the cmd to the end, for the same reason
+		// as in the stabilizer-version confirm test above. pipeline.New
+		// starts Run on its own goroutine, which runs systemctl for real
+		// without the fake.
 		exectest.WithFakeRunner(&exectest.FakeRunner{}, func() {
 			m := model{
 				current: screenPowerConfirm,
@@ -475,10 +478,10 @@ func TestPowerOptionsRebootConfirmLaunchesPipeline(t *testing.T) {
 	})
 }
 
-// TestOSPackagesAutoUpdateNotice confirms selecting the OS Packages row
-// warns first (screenOSUpdateConfirm) when automatic OS package updates are
-// already on, but launches OSUpdateSteps directly - same as before this
-// notice existed - when they're off.
+// TestOSPackagesAutoUpdateNotice makes sure that the OS Packages row shows a
+// warning first (screenOSUpdateConfirm) when automatic OS package updates
+// are already on. When they are off, the row starts OSUpdateSteps directly,
+// as it did before this notice existed.
 func TestOSPackagesAutoUpdateNotice(t *testing.T) {
 	t.Run("AutoUpdate on: Enter shows the notice instead of updating directly", func(t *testing.T) {
 		m := model{
@@ -495,7 +498,7 @@ func TestOSPackagesAutoUpdateNotice(t *testing.T) {
 			t.Fatalf("Pipeline.Steps = %+v, want nil - must not launch until the notice is acknowledged", got.osUpdate.Pipeline.Steps)
 		}
 
-		// Enter on the notice proceeds anyway.
+		// Enter on the notice continues.
 		exectest.WithFakeRunner(&exectest.FakeRunner{}, func() {
 			next, cmd := got.Update(tea.KeyMsg{Type: tea.KeyEnter})
 			got = next.(model)
@@ -534,11 +537,11 @@ func TestOSPackagesAutoUpdateNotice(t *testing.T) {
 	})
 }
 
-// TestOSUpdateRebootShortcut confirms pressing "r" once OS Packages has
-// finished updating routes into the same reboot confirm+apply flow as
-// "power options" -> "Reboot" - see model.go's powerConfirmOrigin doc
-// comment - and that Esc cancels back to screenOSUpdate (not screenPowerOptions)
-// since that's where this shortcut was actually reached from.
+// TestOSUpdateRebootShortcut makes sure that "r" after a finished OS
+// Packages update opens the same reboot confirm and apply flow as "power
+// options" -> "Reboot" (see the doc comment of powerConfirmOrigin in
+// model.go). It also makes sure that Esc cancels back to screenOSUpdate, not
+// screenPowerOptions, because the shortcut came from there.
 func TestOSUpdateRebootShortcut(t *testing.T) {
 	m := model{current: screenOSUpdate, osUpdate: screens.OSUpdateModel{Pipeline: pipeline.Model{Done: true}}, power: screens.PowerModel{ConfirmInput: textinput.New()}}
 
@@ -556,11 +559,11 @@ func TestOSUpdateRebootShortcut(t *testing.T) {
 }
 
 // TestPasswordCheckForcesChangeWhenAdminHasNoPassword is a regression test
-// for an operator who ran `passwd -d admin`: the empty shadow hash used to
-// surface as `unexpected shadow entry: "admin::20775:0:99999:7:::"` and dead-
-// end the configure flow. A missing password is now treated like the
-// well-known default - force a new one - rather than as a parse failure or,
-// worse, as "not the default hash, so fine".
+// for an operator who ran `passwd -d admin`. The empty shadow hash showed as
+// `unexpected shadow entry: "admin::20775:0:99999:7:::"` and stopped the
+// configure flow. A missing password is now treated like the public default,
+// so the flow forces a new one. It is not a parse failure, and it is not
+// "not the default hash, so it is correct".
 func TestPasswordCheckForcesChangeWhenAdminHasNoPassword(t *testing.T) {
 	for _, state := range []password.AdminPasswordState{password.AdminPasswordUnset, password.AdminPasswordDefault} {
 		m := passwordChangeModel()
@@ -582,9 +585,9 @@ func TestPasswordCheckForcesChangeWhenAdminHasNoPassword(t *testing.T) {
 	}
 }
 
-// TestPasswordCheckOKDoesNotPrompt confirms an admin password the operator
-// already chose (or an SSH-key-only node with admin locked) skips the forced
-// change screen and goes straight to finalizing.
+// TestPasswordCheckOKDoesNotPrompt makes sure that an admin password that
+// the operator already selected (or a node with SSH keys only and a locked
+// admin) skips the forced change screen and goes directly to the final step.
 func TestPasswordCheckOKDoesNotPrompt(t *testing.T) {
 	m := passwordChangeModel()
 	m.current = screenPasswordCheck
@@ -602,19 +605,19 @@ func TestPasswordCheckOKDoesNotPrompt(t *testing.T) {
 }
 
 // TestFinalizePasswordChangeLocksRoot is the regression test for images that
-// baked the same well-known default password hash into root as into admin:
-// confirming the admin password must also lock root, since sudo (which
-// authenticates as admin) is the only root access the node needs.
+// gave root the same public default password hash as admin. The confirm of
+// the admin password must also lock root, because sudo (which authenticates
+// as admin) is the only root access that the node needs.
 func TestFinalizePasswordChangeLocksRoot(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		line := strings.Join(args, " ")
 		switch {
 		case strings.Contains(line, "^root:"):
-			// passwd -l has run by this point, so root reads back locked.
+			// passwd -l ran at this point, so root reads back as locked.
 			return exectest.Outcome{Out: []byte("root:!:19000:0:99999:7:::\n")}
 		case strings.Contains(line, "^admin:"):
-			// A password of the operator's own, i.e. admin can still get in -
-			// the AdminCanLogIn precondition for locking root.
+			// A password that the operator selected, so admin can still log
+			// in. AdminCanLogIn requires this before it locks root.
 			return exectest.Outcome{Out: []byte("admin:$6$somethingelse$abc:19000:0:99999:7:::\n")}
 		}
 		return exectest.Outcome{}
@@ -648,10 +651,10 @@ func TestFinalizePasswordChangeLocksRoot(t *testing.T) {
 	}
 }
 
-// TestFinalizePasswordChangeFailsLoudlyIfRootStaysUnlocked pins the
-// deliberate choice to treat a failed root lock as fatal: reaching Settings
-// with cfg saying RootLocked while root still answers to a known password is
-// the exact state this flow exists to prevent.
+// TestFinalizePasswordChangeFailsLoudlyIfRootStaysUnlocked tests the choice
+// to treat a failed root lock as fatal, on purpose. If Settings opens with
+// RootLocked in cfg while root still accepts a known password, that is
+// exactly the state that this flow must prevent.
 func TestFinalizePasswordChangeFailsLoudlyIfRootStaysUnlocked(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		line := strings.Join(args, " ")
@@ -680,11 +683,11 @@ func TestFinalizePasswordChangeFailsLoudlyIfRootStaysUnlocked(t *testing.T) {
 	}
 }
 
-// TestFinalizePasswordChangeRefusesToStrandANodeWithNoLogin covers the
+// TestFinalizePasswordChangeRefusesToStrandANodeWithNoLogin tests an
 // operator who ran `passwd -l admin` (or `passwd -d admin`) on an image that
-// provisions no SSH keys: root's password is then the only remaining way in,
-// so the flow must refuse to lock it rather than leave the node recoverable
-// only from the bootloader.
+// adds no SSH keys. The root password is then the only remaining way to log
+// in. Thus the flow must refuse to lock it, and must not leave a node that
+// only a bootloader recovery can fix.
 func TestFinalizePasswordChangeRefusesToStrandANodeWithNoLogin(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		line := strings.Join(args, " ")
@@ -717,16 +720,16 @@ func TestFinalizePasswordChangeRefusesToStrandANodeWithNoLogin(t *testing.T) {
 	}
 }
 
-// TestFinalizePasswordChangeRejectsALockThatDidNotTake guards the promise
-// that RootLocked is only ever recorded for a node where root really is
-// locked - a passwd that exits 0 without changing the hash must not be
-// taken at its word, since nothing re-checks once the flag is set.
+// TestFinalizePasswordChangeRejectsALockThatDidNotTake tests the promise
+// that RootLocked is recorded only for a node where root is really locked. A
+// passwd that exits with 0 and does not change the hash must not be trusted,
+// because nothing checks again after the flag is set.
 func TestFinalizePasswordChangeRejectsALockThatDidNotTake(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		line := strings.Join(args, " ")
 		switch {
 		case strings.Contains(line, "^root:"):
-			// passwd -l claimed success, but root still has the old hash.
+			// passwd -l reported success, but root still has the old hash.
 			return exectest.Outcome{Out: []byte("root:" + "$6$ruddervirt0$hVyB:19000:0:99999:7:::\n")}
 		case strings.Contains(line, "^admin:"):
 			return exectest.Outcome{Out: []byte("admin:$6$somethingelse$abc:19000:0:99999:7:::\n")}
@@ -750,9 +753,9 @@ func TestFinalizePasswordChangeRejectsALockThatDidNotTake(t *testing.T) {
 	}
 }
 
-// TestInstallCfgAttachesClusterBaseline: the install pipeline only sees the
-// session's cluster-version snapshot through installCfg, and must not
-// mutate m.cfg doing it (m.cfg is what gets saved).
+// TestInstallCfgAttachesClusterBaseline: the install pipeline sees the
+// cluster-version snapshot of the session only through installCfg.
+// installCfg must not change m.cfg, because m.cfg is what is saved.
 func TestInstallCfgAttachesClusterBaseline(t *testing.T) {
 	m := model{cfg: config.DefaultConfig(), cachedClusterVersions: map[string]string{"versions.multus": "v4.3.118"}}
 	if got := m.installCfg().ClusterBaseline["versions.multus"]; got != "v4.3.118" {
@@ -763,9 +766,10 @@ func TestInstallCfgAttachesClusterBaseline(t *testing.T) {
 	}
 }
 
-// TestEscAbortsRunningInstall wires pipeline.Model.HandleEsc into the root
-// model: on a running install, Esc arms, another key disarms, Esc twice
-// aborts the step - instead of Esc being swallowed with no way out.
+// TestEscAbortsRunningInstall connects pipeline.Model.HandleEsc to the root
+// model. On a running install, Esc arms the abort, another key disarms it,
+// and two Esc presses abort the step. Esc is not ignored, so there is a way
+// out.
 func TestEscAbortsRunningInstall(t *testing.T) {
 	t.Cleanup(execpkg.BeginSteps)
 	hung := installsteps.Step{Label: "hung", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
@@ -803,9 +807,9 @@ func TestEscAbortsRunningInstall(t *testing.T) {
 	}
 }
 
-// TestCtrlCAbortsRunningStepBeforeQuitting: Ctrl+C mid-step must abort the
-// step's commands (main then waits for them) rather than quitting and
-// leaving them running orphaned.
+// TestCtrlCAbortsRunningStepBeforeQuitting: Ctrl+C during a step must abort
+// the commands of the step (main then waits for them). It must not quit and
+// leave them running and orphaned.
 func TestCtrlCAbortsRunningStepBeforeQuitting(t *testing.T) {
 	t.Cleanup(execpkg.BeginSteps)
 	hung := installsteps.Step{Label: "hung", Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {

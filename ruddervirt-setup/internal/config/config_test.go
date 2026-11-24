@@ -154,9 +154,10 @@ func TestLoadConfig(t *testing.T) {
 		if cfg.Storage.Engine != "longhorn" {
 			t.Errorf("LoadConfig(%q) Storage.Engine = %q, want %q", path, cfg.Storage.Engine, "longhorn")
 		}
-		// Fields absent from the file fall back to defaults, not zero values -
-		// protects existing installs from an empty Versions.KubeOVN/Multus
-		// (an invalid chart version) after upgrading to a build that added them.
+		// Fields that are not in the file use the defaults, not zero values.
+		// This protects existing installs from an empty Versions.KubeOVN or
+		// Multus (an invalid chart version) after an upgrade to a build that
+		// added them.
 		if cfg.Versions.K3s != versionspkg.DefaultK3sVersion {
 			t.Errorf("LoadConfig(%q) Versions.K3s = %q, want default %q", path, cfg.Versions.K3s, versionspkg.DefaultK3sVersion)
 		}
@@ -183,13 +184,13 @@ func TestLoadConfig(t *testing.T) {
 	})
 }
 
-// TestClusterScopedFieldsStayEditableOnAJoiningNode: every component applied
-// by prepareK3sStep/ApplyKubeOvnStep is one cluster-wide object, so upgrading
-// it is legitimate from any control-plane node. What used to make that unsafe
-// was each node reading "the current version" out of its own
-// ruddervirt-setup.yaml; now that the running version is read back off the
-// cluster (VersionCache.ClusterVersions), these fields must NOT lock on a
-// joining node. The two per-node fields must stay editable too.
+// TestClusterScopedFieldsStayEditableOnAJoiningNode: each component that
+// prepareK3sStep and ApplyKubeOvnStep apply is one object for the full
+// cluster. Thus an upgrade from any control-plane node is correct. The
+// earlier problem was that each node read "the current version" from its own
+// ruddervirt-setup.yaml. The running version now comes from the cluster
+// (VersionCache.ClusterVersions), so these fields must not lock on a joining
+// node. The two per-node fields must also stay editable.
 func TestClusterScopedFieldsStayEditableOnAJoiningNode(t *testing.T) {
 	editable := map[string]bool{
 		"versions.kubeovn":          true,
@@ -225,10 +226,10 @@ func TestClusterScopedFieldsStayEditableOnAJoiningNode(t *testing.T) {
 	}
 }
 
-// TestClusterScopedVersionFieldsMatchSettingFields guards the hand-written
-// list against a new cluster-scoped version field being added without being
-// reconciled against the cluster - the exact omission that would reintroduce
-// the stale-config downgrade.
+// TestClusterScopedVersionFieldsMatchSettingFields protects the manual list.
+// If a new cluster-scoped version field is added and not merged with the
+// cluster, the test fails. That omission brings back the downgrade from an
+// old configuration.
 func TestClusterScopedVersionFieldsMatchSettingFields(t *testing.T) {
 	byKey := map[string]SettingField{}
 	for _, f := range SettingFields {
@@ -249,10 +250,11 @@ func TestClusterScopedVersionFieldsMatchSettingFields(t *testing.T) {
 	}
 }
 
-// TestEffectiveVersionPrefersTheNewerOfConfigAndCluster: the Update screen's
-// value column and its upgrade arrow both read through this, so it has to
-// resolve both directions - a stale node config loses to the cluster, and an
-// operator's freshly picked (not yet applied) version wins over it.
+// TestEffectiveVersionPrefersTheNewerOfConfigAndCluster: the value column
+// and the upgrade arrow of the Update screen both use this function, so it
+// must handle both cases. An old node configuration loses to the cluster. A
+// version that the operator just selected, and did not apply yet, wins over
+// the cluster.
 func TestEffectiveVersionPrefersTheNewerOfConfigAndCluster(t *testing.T) {
 	var kubevirt SettingField
 	for _, f := range SettingFields {
@@ -285,8 +287,8 @@ func TestEffectiveVersionPrefersTheNewerOfConfigAndCluster(t *testing.T) {
 		}
 	}
 
-	// A field with no cluster-reported version is untouched - the map is
-	// keyed by SettingField.Key, and per-node fields are never in it.
+	// A field with no version from the cluster does not change. The map uses
+	// SettingField.Key, and per-node fields are never in it.
 	cfg := DefaultConfig()
 	cfg.Versions.KubeVirt = "v1.9.1"
 	if got := EffectiveVersion(kubevirt, &cfg, VersionCache{}); got != "v1.9.1" {
@@ -294,10 +296,10 @@ func TestEffectiveVersionPrefersTheNewerOfConfigAndCluster(t *testing.T) {
 	}
 }
 
-// TestEffectiveVersionFloorsThePickerAtTheClusterVersion: the pickers for
-// cluster-scoped fields must offer no option older than what the cluster
-// runs, or the Update screen would present a downgrade as an upgrade on a
-// node whose config predates someone else's upgrade.
+// TestEffectiveVersionFloorsThePickerAtTheClusterVersion: the pickers of
+// cluster-scoped fields must not offer an option older than the cluster
+// version. If they do, the Update screen shows a downgrade as an upgrade on
+// a node whose configuration is older than an upgrade from another node.
 func TestEffectiveVersionFloorsThePickerAtTheClusterVersion(t *testing.T) {
 	var kubeovn SettingField
 	for _, f := range SettingFields {
@@ -316,8 +318,8 @@ func TestEffectiveVersionFloorsThePickerAtTheClusterVersion(t *testing.T) {
 	}
 	newest := all[0] // SupportedVersionsAtLeast sorts newest-first.
 
-	// With the cluster already on the newest supported version, the only
-	// option left is that version itself: no downgrade is offerable.
+	// If the cluster already runs the newest supported version, the only
+	// option is that version. No downgrade is possible.
 	versions := VersionCache{ClusterVersions: map[string]string{"versions.kubeovn": newest}}
 	floored := kubeovn.Options(&cfg, versions)
 	for _, o := range floored {
@@ -327,10 +329,10 @@ func TestEffectiveVersionFloorsThePickerAtTheClusterVersion(t *testing.T) {
 	}
 }
 
-// TestReconcileClusterVersionsIsUpwardOnly is the safety property the whole
-// read-from-the-cluster design rests on: a cluster probe can land at any
-// moment, including right after an operator picked an upgrade, so it must
-// only ever raise a stale value and never lower a picked one.
+// TestReconcileClusterVersionsIsUpwardOnly tests the safety property of the
+// design that reads versions from the cluster. A cluster probe can arrive at
+// any time, also immediately after an operator selected an upgrade. Thus it
+// must only raise an old value and never lower a selected value.
 func TestReconcileClusterVersionsIsUpwardOnly(t *testing.T) {
 	t.Run("raises a stale node config to what the cluster runs", func(t *testing.T) {
 		cfg := DefaultConfig()
@@ -376,9 +378,9 @@ func TestReconcileClusterVersionsIsUpwardOnly(t *testing.T) {
 	})
 }
 
-// TestClusterBaselineNeverPersisted: ClusterBaseline is a per-session
-// snapshot; writing it to ruddervirt-setup.yaml would make a later session
-// compare the cluster against a stale baseline and fail every apply.
+// TestClusterBaselineNeverPersisted: ClusterBaseline is a snapshot for one
+// session. If it is written to ruddervirt-setup.yaml, a later session
+// compares the cluster with an old baseline, and each apply fails.
 func TestClusterBaselineNeverPersisted(t *testing.T) {
 	path := t.TempDir() + "/ruddervirt-setup.yaml"
 	cfg := DefaultConfig()

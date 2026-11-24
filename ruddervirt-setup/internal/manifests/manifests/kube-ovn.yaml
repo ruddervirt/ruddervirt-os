@@ -1,26 +1,29 @@
-# Kube-OVN CNI, deployed via the k3s HelmChart CRD (helm.cattle.io/v1), same
-# pattern as multus.yaml.
+# The Kube-OVN CNI, deployed through the k3s HelmChart CRD
+# (helm.cattle.io/v1), like multus.yaml.
 #
-# Chart: kubeovn/kube-ovn-v2 - ships CRDs in crds/, so helm never upgrades or
-# deletes them; CRD upgrades on version bumps must be applied manually.
+# Chart: kubeovn/kube-ovn-v2. It puts its CRDs in crds/, so helm never
+# upgrades or deletes them. When the version changes, you must apply the CRD
+# upgrades manually.
 #
-# NEVER delete this HelmChart CR casually: the k3s helm-controller finalizer
-# runs `helm uninstall`, which removes the CNI workloads (CRDs survive).
+# Do not delete this HelmChart CR. The finalizer of the k3s helm-controller
+# runs `helm uninstall`, which removes the CNI workloads (the CRDs stay).
 #
 # Safety settings:
-#   bootstrap: true      -> helm job runs on hostNetwork; a CNI chart's own
-#                           rollout otherwise kills the job's API access.
-#   failurePolicy: abort -> never auto-uninstall the CNI on a failed
-#                           install/upgrade. Investigate manually.
-#   takeOwnership: true  -> adopt any script-installed Services/SAs/RBAC/
-#                           ConfigMaps (names match) instead of erroring.
+#   bootstrap: true      -> the helm job runs on hostNetwork. Without it, the
+#                           rollout of a CNI chart stops the API access of
+#                           the job.
+#   failurePolicy: abort -> never uninstall the CNI automatically after a
+#                           failed install or upgrade. Investigate manually.
+#   takeOwnership: true  -> adopt Services, SAs, RBAC, and ConfigMaps that a
+#                           script installed (with the same names), and do
+#                           not fail on them.
 #
-# This file is a template, not applied as-is: applyKubeOvn (k3s.go)
-# substitutes the chart version, pod/service CIDRs, pod gateway, and
-# control-plane node IPs below from the ruddervirt-setup network/version
-# settings and the live cluster state before applying the rendered result.
-# The join CIDR is not a setting - it's internal to kube-ovn and left
-# static here.
+# This file is a template, and the code does not apply it as it is. Before
+# the apply, applyKubeOvn (internal/k3s/k3s.go) puts in the chart version,
+# the pod and service CIDRs, the pod gateway, and the control-plane node IPs
+# below. The values come from the network and version settings of
+# ruddervirt-setup and from the live cluster state. The join CIDR is not a
+# setting. It is internal to kube-ovn and stays fixed here.
 ---
 apiVersion: helm.cattle.io/v1
 kind: HelmChart

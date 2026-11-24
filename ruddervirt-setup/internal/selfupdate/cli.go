@@ -11,9 +11,9 @@ import (
 	"ruddervirt-setup/internal/versions"
 )
 
-// UpdateFlag is the top-level flag main.go dispatches on, before the TUI
-// starts (same idea as the `settings` subcommand): a non-interactive
-// self-update for automation such as Ansible, e.g.
+// UpdateFlag is the top-level flag that main.go handles before the TUI
+// starts, like the `settings` subcommand. It runs a non-interactive
+// self-update for automation such as Ansible. For example:
 //
 //	ruddervirt-setup --update-ruddervirt-setup --confirm
 const UpdateFlag = "--update-ruddervirt-setup"
@@ -36,7 +36,8 @@ Output (stdout, one line) and exit codes, for scripting:
 Ansible: changed_when: "'ruddervirt-setup updated:' in result.stdout"
 `
 
-// cliDeps are RunUpdateCLI's network/install seams, swapped out by tests.
+// cliDeps holds the network and install functions of RunUpdateCLI. Tests
+// replace them.
 type cliDeps struct {
 	current        string
 	fetchLatest    func() (GHRelease, error)
@@ -56,9 +57,9 @@ func defaultCLIDeps() cliDeps {
 	}
 }
 
-// RunUpdateCLI is main.go's entry point for `ruddervirt-setup
-// --update-ruddervirt-setup [--confirm]`; args excludes the UpdateFlag
-// itself. Returns a process exit code.
+// RunUpdateCLI is the entry point in main.go for `ruddervirt-setup
+// --update-ruddervirt-setup [--confirm]`. args does not include UpdateFlag.
+// It returns a process exit code.
 func RunUpdateCLI(args []string) int {
 	return runUpdateCLI(args, defaultCLIDeps())
 }
@@ -86,8 +87,9 @@ func runUpdateCLI(args []string, d cliDeps) int {
 		fmt.Fprintln(d.stderr, "Error: checking for the latest release:", err)
 		return 1
 	}
-	// Same rule as the TUI's checkForUpdateCmd: an unparseable current
-	// version (e.g. a dev build) always counts as out of date.
+	// This is the same rule as checkForUpdateCmd in the TUI. If the current
+	// version does not parse (for example, a dev build), it is always out of
+	// date.
 	if cmp, ok := versions.CompareSemver(rel.TagName, d.current); ok && cmp <= 0 {
 		fmt.Fprintf(d.stdout, "ruddervirt-setup is up to date (%s)\n", d.current)
 		return 0

@@ -18,13 +18,14 @@ import (
 	versionspkg "ruddervirt-setup/internal/versions"
 )
 
-// resolveK3sVersion returns cfg's configured k3s version, or
-// versionspkg.DefaultK3sVersion if unset - shared by installK3sStep and
-// planK3sInstall so the two can never disagree on "desired". Kept here (not
-// internal/k3s) since installK3sStep below constructs package main's
-// stepDoneMsg directly, and moving it would make internal/k3s import
-// internal/installsteps just for that message - same reasoning as
-// storage.go and kubevirt_bridge.go's resolve*Version funcs.
+// resolveK3sVersion returns the configured k3s version in cfg, or
+// versionspkg.DefaultK3sVersion if it is not set. installK3sStep and
+// planK3sInstall both use it, so the two always agree about the desired
+// version. It is here and not in internal/k3s, because installK3sStep below
+// makes the stepDoneMsg of package main directly. A move makes internal/k3s
+// import internal/installsteps only for that message. The resolve*Version
+// functions in storage.go and kubevirt_bridge.go are here for the same
+// reason.
 func resolveK3sVersion(cfg config.Config) string {
 	v := strings.TrimSpace(cfg.Versions.K3s)
 	if v == "" {
@@ -33,9 +34,9 @@ func resolveK3sVersion(cfg config.Config) string {
 	return v
 }
 
-// planK3sInstall previews installK3sStep: an exact match on the resolved
-// version string, since in steady state the configured version is exactly
-// what should already be on disk.
+// planK3sInstall shows a preview of installK3sStep. It compares the resolved
+// version string exactly, because in the steady state the configured version
+// is exactly the version that is on disk.
 func planK3sInstall(cfg config.Config) string {
 	version := resolveK3sVersion(cfg)
 	if installed, ok := k3s.InstalledK3sVersion(); ok && installed == version {
@@ -44,9 +45,9 @@ func planK3sInstall(cfg config.Config) string {
 	return fmt.Sprintf("will download k3s %s", version)
 }
 
-// installK3sStep/renderK3sConfigStep/applyKubeOvnStep/prepareK3sStep adapt
-// internal/k3s's Config-free functions to the installsteps.Step{Run, Plan}
-// shape (install_steps.go).
+// installK3sStep, renderK3sConfigStep, applyKubeOvnStep, and prepareK3sStep
+// connect the functions of internal/k3s, which do not use Config, to the
+// installsteps.Step{Run, Plan} shape (install_steps.go).
 func installK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Installing k3s"
 	version := resolveK3sVersion(cfg)
@@ -60,9 +61,10 @@ func renderK3sConfigStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	ch <- stepDoneMsg{Label: label, Err: err}
 }
 
-// planRenderK3sConfig previews renderK3sConfigStep: the one case worth
-// calling out is an operator-provided config the step won't touch, since
-// "Rendering k3s config" otherwise reads as though it will.
+// planRenderK3sConfig shows a preview of renderK3sConfigStep. The one case
+// to point out is a configuration from the operator that the step does not
+// change, because "Rendering k3s config" otherwise looks like it changes the
+// file.
 func planRenderK3sConfig(cfg config.Config) string {
 	if line, ok := planConfigReadProblem(); ok {
 		return line
@@ -73,13 +75,14 @@ func planRenderK3sConfig(cfg config.Config) string {
 	return fmt.Sprintf("will render %s from %s", k3s.ClusterConfigPath, k3s.ConfigTemplatePath)
 }
 
-// planConfigReadProblem turns an unreadable/unparseable k3s config into a
-// plan line, for the three previews whose answer depends on it. Without this
-// they'd silently fall back to "new cluster" and the pipeline would then
-// overwrite a config it simply couldn't read - most likely one an operator
-// placed with sudo at mode 0600. Reads with plain os.ReadFile, never a
-// privileged one: Step.Plan must never risk a sudo prompt fighting
-// bubbletea's raw-terminal mode (see installsteps.Step's doc comment).
+// planConfigReadProblem changes a k3s configuration that cannot be read or
+// parsed into a plan line, for the three previews whose answer depends on
+// it. Without this, they show "new cluster" with no message, and the
+// pipeline then overwrites a configuration that it could not read. That file
+// probably comes from an operator with sudo and has mode 0600. It reads with
+// plain os.ReadFile, never with privilege, because Step.Plan must never
+// cause a sudo prompt, which conflicts with the raw terminal mode of
+// bubbletea (see the doc comment of installsteps.Step).
 func planConfigReadProblem() (string, bool) {
 	if _, err := k3s.ReadMembership(os.ReadFile, k3s.ClusterConfigPath); err != nil {
 		return fmt.Sprintf(
@@ -90,18 +93,20 @@ func planConfigReadProblem() (string, bool) {
 	return "", false
 }
 
-// joiningCluster reports the cluster this node is configured to join, from
-// whichever config the next k3s start will use (see k3s.NodeMembership) -
-// empty when it bootstraps its own cluster, i.e. today's single-node default.
+// joiningCluster reports the cluster that this node is configured to join,
+// from the configuration that the next k3s start uses (see
+// k3s.NodeMembership). It is empty when the node starts its own cluster,
+// which is the current single-node default.
 func joiningCluster() string {
 	return k3s.NodeMembership(execpkg.ReadFilePrivileged).JoinServer
 }
 
-// resolveKubeOvnVersion/resolveMultusVersion/resolveAileronVersion mirror
-// resolveK3sVersion for the other cluster-wide components, extracted from
-// applyKubeOvnStep/prepareK3sStep below so clusterUpgradePending can ask
-// "what would this step apply?" and get exactly the answer the step itself
-// will use. Same reason planK3sInstall shares resolveK3sVersion.
+// resolveKubeOvnVersion, resolveMultusVersion, and resolveAileronVersion are
+// like resolveK3sVersion, for the other cluster-wide components. They are
+// separate from applyKubeOvnStep and prepareK3sStep below, so
+// clusterUpgradePending can ask "what will this step apply?" and get exactly
+// the answer that the step uses. planK3sInstall shares resolveK3sVersion for
+// the same reason.
 func resolveKubeOvnVersion(cfg config.Config) string {
 	if v := strings.TrimSpace(cfg.Versions.KubeOVN); v != "" {
 		return v
@@ -123,7 +128,7 @@ func resolveAileronVersion(cfg config.Config) string {
 	return versionspkg.DefaultAileronVersion
 }
 
-// desiredClusterVersion returns the version this node would apply for one
+// desiredClusterVersion returns the version that this node applies for one
 // cluster-scoped config.SettingField key.
 func desiredClusterVersion(cfg config.Config, key string) string {
 	switch key {
@@ -141,28 +146,30 @@ func desiredClusterVersion(cfg config.Config, key string) string {
 	return ""
 }
 
-// clusterUpgradePending reports whether this node would apply a NEWER
-// version than the live cluster runs for any of keys, naming the first such
+// clusterUpgradePending reports whether this node applies a newer version
+// than the live cluster runs, for any of keys. It names the first such
 // component.
 //
-// This is what lets a cluster-wide upgrade be driven from any control-plane
-// node while a plain join install still skips the cluster-wide steps: those
-// steps are skipped on a joining node because the cluster already has what
-// they would apply, not because of which node is running them. Once a
-// component's desired version actually differs, the step has real work to do
-// and runs - from whichever node the operator drove the upgrade on.
+// With this function, any control-plane node can do a cluster-wide upgrade,
+// and a plain join install still skips the cluster-wide steps. A joining
+// node skips those steps because the cluster already has what they apply,
+// not because of which node runs them. When the desired version of a
+// component is different, the step has real work, and it runs on the node
+// where the operator started the upgrade.
 //
-// Deliberately conservative about unknowns: a component the probe couldn't
-// read (empty string - API unreachable, or k3s not up yet) is never counted
-// as pending. On a joining node every one of these components is already
-// installed by definition, so an empty answer means the probe failed, and
-// re-applying the CNI or the KubeVirt CR to a live production cluster on the
-// strength of a failed probe is exactly the wrong call. Positive evidence of
-// an upgrade only: a desired version OLDER than the cluster's is a stale
-// config, never an upgrade - counting mere difference is what used to make
-// a joining node announce "cluster-wide upgrade" and roll the cluster back
-// (clusterVersionConflict refuses that case outright before this is asked).
-// Versions that don't parse as semver are likewise not evidence.
+// It treats unknown values carefully, on purpose. A component that the probe
+// could not read (an empty string: the API is not reachable, or k3s is not
+// up yet) never counts as pending. On a joining node, each of these
+// components is already installed. Thus an empty answer means that the probe
+// failed. To apply the CNI or the KubeVirt CR again to a live production
+// cluster because of a failed probe is exactly the wrong decision.
+//
+// Only a clear sign of an upgrade counts. A desired version older than the
+// cluster version is an old configuration, never an upgrade. When any
+// difference counted, a joining node showed "cluster-wide upgrade" and
+// rolled the cluster back (clusterVersionConflict refuses that case before
+// this function runs). Versions that do not parse as semver also do not
+// count.
 func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...string) (string, bool) {
 	for _, key := range keys {
 		running := live[key]
@@ -177,27 +184,27 @@ func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...st
 	return "", false
 }
 
-// clusterVersionConflict is the last check before a cluster-wide step
-// writes anything: it compares what the live cluster runs NOW (live, probed
-// by the caller immediately beforehand) against both what this node is
-// about to apply and what this session saw when it started
-// (cfg.ClusterBaseline). Returns a non-nil error, naming the component, when
-// applying would clobber someone else's change:
+// clusterVersionConflict is the last check before a cluster-wide step writes
+// anything. It compares the version that the live cluster runs now (live,
+// which the caller probed immediately before) with the version that this
+// node is about to apply, and with the version that this session saw when it
+// started (cfg.ClusterBaseline). It returns an error that names the
+// component when the apply overwrites a change from someone else:
 //
-//   - running == desired: nothing to do for this component, never a
-//     conflict - including a re-run of Apply after this session's own
-//     upgrade, and another node having applied the very same version.
-//   - the session saw a version and the cluster has since moved off it:
-//     another node (or a remote upgrade) changed it mid-session. Fail rather
-//     than overwrite, whichever direction it moved - the operator picked
-//     their versions against a cluster that no longer exists.
-//   - the session never learned this version (startup probe failed, e.g.
-//     no cached sudo yet): no baseline to compare, so fall back to refusing
-//     only a downgrade.
+//   - running == desired: nothing to do for this component, and never a
+//     conflict. This includes a new Apply after an upgrade from this
+//     session, and another node that applied the same version.
+//   - The session saw a version, and the cluster is no longer at it:
+//     another node (or a remote upgrade) changed it during the session.
+//     Fail and do not overwrite, in either direction. The operator selected
+//     their versions for a cluster state that no longer exists.
+//   - The session never got this version (the startup probe failed, for
+//     example because there was no cached sudo yet): there is no baseline to
+//     compare, so refuse only a downgrade.
 //
-// Unknowns stay non-blocking, same as clusterUpgradePending: an empty live
-// value (probe failed, component not installed yet - a fresh install) is
-// no evidence of a change, so it never fails the step.
+// Unknown values do not block, like in clusterUpgradePending. An empty live
+// value (the probe failed, or the component is not installed yet on a new
+// install) does not show a change, so it never fails the step.
 func clusterVersionConflict(cfg config.Config, live map[string]string, keys ...string) error {
 	for _, key := range keys {
 		running := live[key]
@@ -221,9 +228,10 @@ func clusterVersionConflict(cfg config.Config, live map[string]string, keys ...s
 	return nil
 }
 
-// guardedClusterKeys drops versions.aileron from keys when a "stabilizer"
-// HelmChart owns Aileron: PrepareK3sStep never applies it then, so this
-// node's configured Aileron version is irrelevant and must not fail the step.
+// guardedClusterKeys removes versions.aileron from keys when a "stabilizer"
+// HelmChart owns Aileron. PrepareK3sStep then never applies it, so the
+// configured Aileron version of this node does not matter and must not fail
+// the step.
 func guardedClusterKeys(keys []string) []string {
 	if !slices.Contains(keys, "versions.aileron") || !stabilizerChartPresent() {
 		return keys
@@ -238,23 +246,24 @@ func guardedClusterKeys(keys []string) []string {
 }
 
 // checkClusterVersions probes the live cluster and runs
-// clusterVersionConflict for keys, returning the probe result so the caller
-// can reuse it (skipWhenJoining) instead of asking the cluster twice.
+// clusterVersionConflict for keys. It returns the probe result, so the
+// caller (skipWhenJoining) can use it again and does not ask the cluster two
+// times.
 func checkClusterVersions(cfg config.Config, keys []string) (map[string]string, error) {
 	live := clusterComponentVersionsByFieldKey(status.FetchClusterComponentVersions(kubectlBinPath))
 	return live, clusterVersionConflict(cfg, live, guardedClusterKeys(keys)...)
 }
 
-// skipWhenJoining announces and completes label's step when this node is
-// joining an existing cluster AND the cluster already runs every version the
-// step would apply, reporting true so the caller returns early.
+// skipWhenJoining reports and completes the step label when this node joins
+// an existing cluster and the cluster already runs each version that the
+// step applies. It then returns true, so the caller returns early.
 //
-// keys are the cluster-scoped components the step applies (see
-// clusterUpgradePending). Re-applying them with nothing to change would at
-// best be redundant and at worst restart the CNI or the KubeVirt operator on
-// a live cluster for no reason; re-applying them when a version really does
-// differ is the upgrade the operator asked for, and is legitimate from any
-// control-plane node.
+// keys are the cluster-scoped components that the step applies (see
+// clusterUpgradePending). An apply with nothing to change is at best not
+// necessary, and at worst restarts the CNI or the KubeVirt operator on a
+// live cluster for no reason. An apply when a version is really different is
+// the upgrade that the operator asked for, and any control-plane node can do
+// it.
 func skipWhenJoining(label string, keys []string, cfg config.Config, live map[string]string, ch chan<- installsteps.StepMsg) bool {
 	server := joiningCluster()
 	if server == "" {
@@ -272,14 +281,15 @@ func skipWhenJoining(label string, keys []string, cfg config.Config, live map[st
 }
 
 // planJoinSkip returns the plan line for a cluster-wide step on a joining
-// node, and whether it has one. True covers all three join cases - the step
-// will be skipped, it will run to apply a cluster-wide upgrade, or the k3s
-// config can't be read at all (nothing about this node's role can be
-// previewed until that's fixed). False means this node owns its own cluster,
-// so the caller previews the step normally.
+// node, and whether there is one. True covers all three join cases: the step
+// is skipped, the step runs to apply a cluster-wide upgrade, or the k3s
+// configuration cannot be read (nothing about the role of this node can show
+// until that is fixed). False means that this node owns its own cluster, so
+// the caller shows the usual preview of the step.
 //
-// Reads with plain os.ReadFile and a non-interactive cluster probe, never a
-// privileged command - same Step.Plan contract as planConfigReadProblem.
+// It reads with plain os.ReadFile and a non-interactive cluster probe, never
+// with a privileged command. It has the same Step.Plan rule as
+// planConfigReadProblem.
 func planJoinSkip(cfg config.Config, keys ...string) (string, bool) {
 	if line, ok := planConfigReadProblem(); ok {
 		return line, true
@@ -295,11 +305,12 @@ func planJoinSkip(cfg config.Config, keys ...string) (string, bool) {
 	return "skip - joining the existing cluster at " + server + ", which already runs these versions", true
 }
 
-// planClusterConflict previews checkClusterVersions for a cluster-wide
-// step's plan line, so a version that moved since this session started
-// shows up as "will fail" before the operator types "yes" rather than only
-// once the step runs. Same bounded, non-interactive probe planJoinSkip
-// already makes; an unreachable cluster just previews as no conflict.
+// planClusterConflict shows a preview of checkClusterVersions in the plan
+// line of a cluster-wide step. Thus a version that changed after this
+// session started shows as "will fail" before the operator types "yes", and
+// not only when the step runs. It uses the same non-interactive probe with a
+// time limit that planJoinSkip uses. A cluster that is not reachable shows
+// no conflict.
 func planClusterConflict(cfg config.Config, keys ...string) (string, bool) {
 	if _, err := checkClusterVersions(cfg, keys); err != nil {
 		return "will fail - " + err.Error(), true
@@ -307,8 +318,8 @@ func planClusterConflict(cfg config.Config, keys ...string) (string, bool) {
 	return "", false
 }
 
-// planApplyKubeOvn never applies anything to a live cluster, same
-// reasoning as planApplyManifests below - it only reads, for
+// planApplyKubeOvn never applies anything to a live cluster, for the same
+// reason as planApplyManifests below. It only reads, for
 // planClusterConflict.
 func planApplyKubeOvn(cfg config.Config) string {
 	if line, ok := planConfigReadProblem(); ok {
@@ -323,39 +334,40 @@ func planApplyKubeOvn(cfg config.Config) string {
 	return "will run - applies kube-ovn CNI and waits for it to become healthy"
 }
 
-// prepareK3sStepKeys are the cluster-scoped components "Applying manifests"
-// applies, for skipWhenJoining/planJoinSkip's "is there actually an upgrade
-// here?" check. The storage engine isn't among them: it has no version of
-// its own, and switching engines is already blocked outright on a node with
-// a prepared disk (storage.engine's Locked) and refused against a mismatched
-// cluster (prepareStorageStep, storage.go).
+// prepareK3sStepKeys are the cluster-scoped components that "Applying
+// manifests" applies. skipWhenJoining and planJoinSkip use them to check "is
+// there really an upgrade here?". The storage engine is not in the list. It
+// has no version of its own. A change of engine is already blocked on a node
+// with a prepared disk (the Locked function of storage.engine), and refused
+// when the cluster has a different engine (prepareStorageStep in
+// storage.go).
 //
-// There is deliberately no equivalent for "Applying kube-ovn": that step is
-// never skipped on a joining node - see applyKubeOvnStep.
+// There is no list like this for "Applying kube-ovn", on purpose. That step
+// is never skipped on a joining node. See applyKubeOvnStep.
 var prepareK3sStepKeys = []string{"versions.multus", "versions.kubevirt", "versions.cdi", "versions.aileron"}
 
-// applyKubeOvnStep runs on EVERY node, joining or not - the one cluster-wide
-// step with no join skip.
+// applyKubeOvnStep runs on each node, joining or not. It is the one
+// cluster-wide step with no join skip.
 //
-// It is the only thing that makes a new node part of kube-ovn's control
-// plane, and it has two node-local effects that nothing else performs:
-// it labels this node kube-ovn/role=master (k3s applies a config file's
-// node-label only at a node's first registration, so a node that joined
-// without it never gets it any other way), and it re-renders the chart's
-// masterNodes value from the live control-plane node list, which is what
-// drives ovn-central's replica count and NODE_IPS raft addresses.
+// It is the only thing that makes a new node part of the kube-ovn control
+// plane, and it has two effects on the node that nothing else has. It labels
+// this node kube-ovn/role=master. k3s applies the node-label of a
+// configuration file only at the first registration of a node, so a node
+// that joined without the label never gets it in another way. It also
+// renders the masterNodes value of the chart again from the live list of
+// control-plane nodes, which sets the replica count and the NODE_IPS raft
+// addresses of ovn-central.
 //
-// Skipping it was wrong in the worst direction: the joining node would end
-// up labeled master by the first node's next apply while absent from
-// NODE_IPS, making it eligible to host an ovn-central replica that is not a
-// raft member.
+// A skip of this step was the worst possible error. The next apply on the
+// first node labeled the joining node master, but it was not in NODE_IPS.
+// Thus it could get an ovn-central replica that is not a raft member.
 //
-// Re-applying is self-limiting rather than disruptive. The rendered
-// HelmChart is byte-identical when neither the version nor the node set
-// changed, so kubectl apply reports "unchanged", the resource's generation
-// doesn't move, and k3s's helm-controller starts no job. The OVN rollout
-// happens exactly when the OVN membership really did change - which is
-// precisely when it has to.
+// An apply again limits itself and does not disrupt. If the version and the
+// node set did not change, the rendered HelmChart has the same bytes. Then
+// kubectl apply reports "unchanged", the generation of the resource does not
+// change, and the k3s helm-controller starts no job. The OVN rollout happens
+// exactly when the OVN membership really changed, which is exactly when it
+// must happen.
 func applyKubeOvnStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Applying kube-ovn"
 	if server := joiningCluster(); server != "" {
@@ -396,13 +408,13 @@ func prepareK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	ch <- stepDoneMsg{Label: label, Err: err}
 }
 
-// planApplyManifests deliberately never touches a live cluster for most of
-// what this step does - there may be no k3s API to query yet (e.g. the first
-// install, before k3s has started), and kubectl apply/wait are naturally
-// idempotent (already-applied/already-Ready is a fast no-op) for the
-// storage/kube-ovn/multus/Aileron parts. The KubeVirt/CDI cluster-apply skip
-// decision, unlike those, is predictable from local markers alone (same as
-// planKubeVirtCDIDownload), so it's called out explicitly here.
+// planApplyManifests never uses a live cluster for most of what this step
+// does, on purpose. There can be no k3s API to ask yet (for example on the
+// first install, before k3s starts). kubectl apply and wait are idempotent
+// for the storage, kube-ovn, multus, and Aileron parts: a resource that is
+// already applied or Ready is a fast no-op. The KubeVirt and CDI
+// cluster-apply skip is different. Local markers alone can predict it (like
+// planKubeVirtCDIDownload), so the preview shows it explicitly.
 func planApplyManifests(cfg config.Config) string {
 	if line, ok := planClusterConflict(cfg, prepareK3sStepKeys...); ok {
 		return line
@@ -426,16 +438,16 @@ func planApplyManifests(cfg config.Config) string {
 	)
 }
 
-// k3sVersionsFetchedMsg carries fetchK3sVersions' result back into Update -
-// run as a tea.Cmd (not synchronously in initialModel) so a slow or
-// unreachable network doesn't delay the TUI's first paint.
+// k3sVersionsFetchedMsg carries the result of fetchK3sVersions back into
+// Update. The fetch runs as a tea.Cmd, not synchronously in initialModel, so
+// a slow or unreachable network does not delay the first draw of the TUI.
 type k3sVersionsFetchedMsg struct {
 	versions []string
 }
 
 func fetchK3sVersionsCmd() tea.Cmd {
 	return func() tea.Msg {
-		versions, _ := k3s.FetchK3sVersions() // best-effort - cycling just no-ops if this fails
+		versions, _ := k3s.FetchK3sVersions() // A failure is not an error. The picker then has no options.
 		return k3sVersionsFetchedMsg{versions: versions}
 	}
 }

@@ -103,11 +103,11 @@ func TestStabilizerSettingsModelResetClearsPendingAndPipelineToo(t *testing.T) {
 	}
 }
 
-// TestStabilizerSettingsModelPipelineWiringAdvancesToDone/StopsOnFailure
-// mirror TestInstallModelPipelineWiringAdvancesToDone/StopsOnFailure
-// (install_test.go) - see its installStep/drainPipeline doc comments for
-// why these use synthetic steps rather than the real
-// stabilizerSettingsApplySteps (which shells out via kubectl).
+// TestStabilizerSettingsModelPipelineWiringAdvancesToDone and StopsOnFailure
+// are the same as TestInstallModelPipelineWiringAdvancesToDone and
+// StopsOnFailure (install_test.go). See the doc comments of installStep and
+// drainPipeline there for why these use test steps and not the real
+// stabilizerSettingsApplySteps, which runs kubectl.
 func TestStabilizerSettingsModelPipelineWiringAdvancesToDone(t *testing.T) {
 	steps := []installsteps.Step{installStep("first", nil), installStep("second", nil)}
 	cfg := config.Config{}

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package selfupdate holds ruddervirt-setup's own self-update logic: check
-// GitHub for a newer release, download+verify the replacement binary, and
-// install it. Named selfupdate to disambiguate from internal/osupdate (the
-// OS image's update flow) and app.go's Bubble Tea Update() router - an
-// unrelated "update" in the Elm-architecture sense.
+// Package selfupdate holds the self-update logic of ruddervirt-setup. It
+// looks on GitHub for a newer release, downloads the new binary, makes sure
+// that the checksum is correct, and installs it. The name selfupdate is
+// different from internal/osupdate (the update flow of the OS image). It is
+// also different from the Bubble Tea Update() router in app.go, which is not
+// related.
 package selfupdate
 
 import (
@@ -23,37 +24,39 @@ import (
 	"ruddervirt-setup/internal/versions"
 )
 
-// ruddervirtRepo is the GitHub repo self-updates are pulled from. Hardcoded
-// (never user-supplied) so the update flow only ever talks to a single,
-// known-good origin over HTTPS.
+// ruddervirtRepo is the GitHub repository that self-updates come from. The
+// value is fixed in the code and never comes from the user. Thus the update
+// flow only connects to one known source over HTTPS.
 const ruddervirtRepo = "ruddervirt/ruddervirt-os"
 
-// releaseBinariesBranch holds the ruddervirt-setup binaries, one version
-// folder per release (release.yml pushes here after each tag build). Kept
-// off the public Releases page (which only shows the installer ISO) so end
-// users aren't confused by a binary they never need to touch directly.
+// releaseBinariesBranch holds the ruddervirt-setup binaries, with one
+// version folder for each release. release.yml pushes to it after each tag
+// build. The binaries are not on the public Releases page, which shows only
+// the installer ISO. Users never need the binary directly, and it would
+// confuse them.
 const releaseBinariesBranch = "release-binaries"
 
 type GHRelease struct {
 	TagName string `json:"tag_name"`
 }
 
-// SetupBinaryURL returns the raw.githubusercontent.com URL for the
-// ruddervirt-setup binary published for the given release tag.
+// SetupBinaryURL returns the raw.githubusercontent.com URL of the
+// ruddervirt-setup binary for the given release tag.
 func SetupBinaryURL(version string) string {
 	return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/ruddervirt-setup", ruddervirtRepo, releaseBinariesBranch, version)
 }
 
-// SetupChecksumURL is SetupBinaryURL's sibling for the accompanying
-// ruddervirt-setup.sha256 file.
+// SetupChecksumURL is like SetupBinaryURL, for the ruddervirt-setup.sha256
+// file that goes with the binary.
 func SetupChecksumURL(version string) string {
 	return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/%s/ruddervirt-setup.sha256", ruddervirtRepo, releaseBinariesBranch, version)
 }
 
-// FetchLatestSetupRelease returns the latest non-draft, non-prerelease
-// GitHub release of ruddervirtRepo via /releases/latest (GitHub guarantees a
-// single such release, no list/sort/filter needed). The fetch itself is
-// internal/versions.FetchLatestGitHubRelease, shared with internal/aileron.
+// FetchLatestSetupRelease returns the latest GitHub release of
+// ruddervirtRepo that is not a draft or a prerelease. It uses
+// /releases/latest, which returns one release, so no sort or filter is
+// necessary. internal/versions.FetchLatestGitHubRelease does the request,
+// and internal/aileron uses it too.
 func FetchLatestSetupRelease() (GHRelease, error) {
 	rel, err := versions.FetchLatestGitHubRelease(ruddervirtRepo, "latest release")
 	if err != nil {
@@ -65,14 +68,15 @@ func FetchLatestSetupRelease() (GHRelease, error) {
 	return GHRelease{TagName: rel.TagName}, nil
 }
 
-// This repo's "vMAJOR.MINOR.PATCH" tags parse/compare identically to
-// internal/versions.ParseSemver/CompareSemver, so callers use
-// versions.CompareSemver directly (see package main's update.go) instead of
-// a separate comparator here.
+// The "vMAJOR.MINOR.PATCH" tags of this repository parse and compare the
+// same as in internal/versions.ParseSemver and CompareSemver. Thus callers
+// use versions.CompareSemver directly (see update.go in package main), and
+// this package has no comparator of its own.
 
-// FetchChecksumHex downloads the small ruddervirt-setup.sha256 file and
-// returns the hex digest from its first whitespace-separated field
-// (standard `sha256sum` output format: "<hex>  <filename>").
+// FetchChecksumHex downloads the small ruddervirt-setup.sha256 file. It
+// returns the hex digest from the first field of the file, with fields
+// separated by whitespace. This is the standard `sha256sum` output format:
+// "<hex>  <filename>".
 func FetchChecksumHex(url string) (string, error) {
 	tmp := filepath.Join(os.TempDir(), "ruddervirt-setup.sha256.tmp")
 	defer os.Remove(tmp)
@@ -104,14 +108,17 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// downloadVerifiedToPrivilegedPath is internal/k3s's downloadToPrivilegedPath
-// sibling for callers that must verify integrity before installing into a
-// root-owned path: downloads to a tmp file, computes its SHA256, and compares
-// (case-insensitively) against expectedHex - a mismatch removes the tmp file
-// and errors before any privileged mv, so a corrupted/tampered download can
-// never reach destPath. Same single-flow safety assumption as
-// downloadToPrivilegedPath: fine since this only runs as a one-shot,
-// user-triggered action, never concurrently.
+// downloadVerifiedToPrivilegedPath is like downloadToPrivilegedPath in
+// internal/k3s, for callers that must make sure that a file is correct
+// before they install it into a path that root owns.
+//
+// It downloads to a temporary file, calculates its SHA256, and compares it
+// with expectedHex, with no difference between uppercase and lowercase. If
+// the values do not match, it removes the temporary file and returns an
+// error before any privileged mv. Thus a damaged or changed download never
+// gets to destPath. It expects one flow at a time, like
+// downloadToPrivilegedPath. This is correct because it runs only as a
+// one-time action that the user starts, never in parallel.
 func downloadVerifiedToPrivilegedPath(url, expectedHex, destPath string, mode os.FileMode) error {
 	tmpPath := filepath.Join(os.TempDir(), filepath.Base(destPath))
 	if err := k3s.DownloadFile(url, tmpPath); err != nil {
@@ -137,33 +144,36 @@ func downloadVerifiedToPrivilegedPath(url, expectedHex, destPath string, mode os
 	return nil
 }
 
-// pendingUpdate* carry the confirmed update's details into UpdateSteps' Run
-// func, whose signature (cfg config.Config, ch chan<- installsteps.StepMsg)
-// has no room for them. Set via SetPending right before LaunchStep, never
-// read concurrently. Deliberately unexported - never thread these through
-// config.Config, which would persist them to disk.
+// The pendingUpdate* variables carry the details of the confirmed update
+// into the Run function of UpdateSteps. The signature of Run (cfg
+// config.Config, ch chan<- installsteps.StepMsg) has no place for them.
+// SetPending sets them immediately before LaunchStep, and nothing reads them
+// in parallel. They are not exported on purpose. Never put them in
+// config.Config, because that saves them to disk.
 var (
 	pendingUpdateVersion   string
 	pendingUpdateBinaryURL string
 	pendingUpdateChecksum  string
 )
 
-// SetPending records the wizard-confirmed update details UpdateSteps' Run
-// func downloads and installs - called once, right before launching
-// UpdateSteps, by package main's app.go.
+// SetPending records the update details that the user confirmed in the
+// wizard. The Run function of UpdateSteps downloads and installs that
+// update. app.go in package main calls SetPending one time, immediately
+// before it starts UpdateSteps.
 func SetPending(version, binaryURL, checksumHex string) {
 	pendingUpdateVersion = version
 	pendingUpdateBinaryURL = binaryURL
 	pendingUpdateChecksum = checksumHex
 }
 
-// InstalledBinaryPath is where ruddervirt-setup lives on an installed host -
-// both the TUI's Update flow and the --update-ruddervirt-setup CLI flag
-// replace this file, and main.go re-execs into it after a TUI update.
+// InstalledBinaryPath is the path of ruddervirt-setup on an installed host.
+// The Update flow of the TUI and the --update-ruddervirt-setup CLI flag
+// replace this file. After a TUI update, main.go runs exec on it.
 const InstalledBinaryPath = "/usr/local/bin/ruddervirt-setup"
 
-// Install downloads binaryURL, verifies it against checksumHex, and moves it
-// into InstalledBinaryPath. Shared by UpdateSteps (TUI) and RunUpdateCLI.
+// Install downloads binaryURL, makes sure that it matches checksumHex, and
+// moves it to InstalledBinaryPath. UpdateSteps (TUI) and RunUpdateCLI both
+// use it.
 func Install(binaryURL, checksumHex string) error {
 	return downloadVerifiedToPrivilegedPath(binaryURL, checksumHex, InstalledBinaryPath, 0755)
 }

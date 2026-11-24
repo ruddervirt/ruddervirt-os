@@ -28,10 +28,10 @@ func TestSha256File(t *testing.T) {
 	}
 }
 
-// Version-tag parsing/comparison is covered by
-// internal/versions/versions_test.go's TestParseSemver/TestCompareSemver;
-// see update.go's comment on why this package uses versions.CompareSemver
-// directly instead of its own comparator.
+// TestParseSemver and TestCompareSemver in
+// internal/versions/versions_test.go test the version-tag parsing and
+// comparison. The comment in update.go explains why this package uses
+// versions.CompareSemver directly.
 
 func TestSetupBinaryURL(t *testing.T) {
 	const want = "https://raw.githubusercontent.com/ruddervirt/ruddervirt-os/release-binaries/v1.2.3/ruddervirt-setup"

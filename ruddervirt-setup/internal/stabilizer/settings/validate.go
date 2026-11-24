@@ -11,25 +11,25 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// maxQuantityLen mirrors stabilizer's own internal/handler/upgrade.go
-// maxQuantityLen exactly - a resource quantity is never anywhere close to
-// this long ("1500Gi" is 6 characters), rejecting an oversized payload
-// before it's even handed to resource.ParseQuantity.
+// maxQuantityLen is an exact copy of maxQuantityLen in
+// internal/handler/upgrade.go of stabilizer. A resource quantity is never
+// close to this length ("1500Gi" has 6 characters). The check rejects a
+// payload that is too large before resource.ParseQuantity gets it.
 const maxQuantityLen = 32
 
-// ParseStabilizerSettingValue is the ONLY validator on this path: unlike a
-// settings change from the cloud UI (which goes through stabilizer's own Go
-// handler - validateSetting in internal/handler/upgrade.go - before it ever
-// reaches the cluster), a value written by this tool goes straight into
-// spec.values with nothing else checking it. A bad value here isn't
-// rejected downstream - it lands on a cluster nobody can reach remotely to
-// fix. So this enforces exactly the same rules stabilizer's own handler
-// does, using the real Kubernetes quantity parser (resource.ParseQuantity)
-// rather than a hand-rolled approximation, for byte-for-byte parity.
+// ParseStabilizerSettingValue is the only validator on this path. A settings
+// change from the cloud UI goes through the Go handler of stabilizer
+// (validateSetting in internal/handler/upgrade.go) before it gets to the
+// cluster. A value that this tool writes goes directly into spec.values, and
+// nothing else checks it. Nothing later rejects a bad value. It goes to a
+// cluster that nobody can reach remotely to fix it. Thus this function
+// enforces exactly the same rules as the handler of stabilizer. It uses the
+// real Kubernetes quantity parser (resource.ParseQuantity), not an
+// approximation, so the results are identical.
 //
-// raw is the operator's literal --set value. The literal string "unlimited"
-// (case-insensitive) is accepted as an explicit alias for d.Unlimited, when
-// d has one, so nobody has to already know that 0 or "" means "no limit".
+// raw is the literal --set value of the operator. The literal string
+// "unlimited" (in uppercase or lowercase) is an alias for d.Unlimited, when
+// d has one. Thus nobody needs to know that 0 or "" means "no limit".
 func ParseStabilizerSettingValue(d StabilizerSettingDef, raw string) (any, error) {
 	if strings.EqualFold(strings.TrimSpace(raw), "unlimited") {
 		if !d.HasUnlimited() {
@@ -80,13 +80,14 @@ func ParseStabilizerSettingValue(d StabilizerSettingDef, raw string) (any, error
 	}
 }
 
-// CoerceJSONValue normalizes a value decoded from `kubectl -o json` (a
-// generic map[string]any tree: JSON numbers arrive as float64) into the
-// same Go type ParseStabilizerSettingValue returns for d, so declared and
-// applied/requested values can be compared directly. ok is false if raw
-// isn't a legal encoding of d's type (e.g. a non-whole float64 for an int
-// setting) - callers must treat that as "the resource disagrees with the
-// manifest", not silently coerce it.
+// CoerceJSONValue changes a value decoded from `kubectl -o json` into the Go
+// type that ParseStabilizerSettingValue returns for d. The decoded value
+// comes from a general map[string]any tree, where JSON numbers are float64.
+// After the change, declared, applied, and requested values compare
+// directly. ok is false if raw is not a valid encoding of the type of d, for
+// example a float64 that is not a whole number for an int setting. Callers
+// must treat that as "the resource does not agree with the manifest" and
+// must not change the value silently.
 func CoerceJSONValue(d StabilizerSettingDef, raw any) (any, bool) {
 	switch d.Type {
 	case StabilizerSettingBool:
@@ -112,14 +113,14 @@ func CoerceJSONValue(d StabilizerSettingDef, raw any) (any, bool) {
 	}
 }
 
-// StabilizerSettingValuesEqual reports whether a and b (both already
-// coerced/parsed into d's Go type, per ParseStabilizerSettingValue/
-// CoerceJSONValue) represent the same setting value. Quantities compare
-// semantically via resource.ParseQuantity (e.g. "1Gi" == "1024Mi"), not
-// byte-for-byte - a merge patch that changes a quantity's spelling without
-// changing its value would still bounce the release for nothing, exactly
-// the redundant-write case this exists to catch. An empty quantity string
-// ("unlimited") only equals another empty string.
+// StabilizerSettingValuesEqual reports whether a and b are the same setting
+// value. Both must already have the Go type of d (see
+// ParseStabilizerSettingValue and CoerceJSONValue). Quantities compare by
+// value with resource.ParseQuantity (for example "1Gi" == "1024Mi"), not
+// byte by byte. A merge patch that changes only the spelling of a quantity
+// still restarts the release for no reason. This function exists to find
+// exactly that write with no effect. An empty quantity string ("unlimited")
+// is equal only to another empty string.
 func StabilizerSettingValuesEqual(d StabilizerSettingDef, a, b any) bool {
 	switch d.Type {
 	case StabilizerSettingQuantity:
@@ -142,10 +143,10 @@ func StabilizerSettingValuesEqual(d StabilizerSettingDef, a, b any) bool {
 	}
 }
 
-// FormatStabilizerSettingValue renders value (in d's Go type) for display,
-// annotating it as "(unlimited)" when it equals d's declared unlimited
-// sentinel - so an operator sees what a bare 0 or empty string actually
-// means instead of having to already know the convention.
+// FormatStabilizerSettingValue renders value (in the Go type of d) for
+// display. If value is the declared unlimited value of d, it adds
+// "(unlimited)". Thus an operator sees what a plain 0 or empty string means
+// and does not need to know the convention.
 func FormatStabilizerSettingValue(d StabilizerSettingDef, value any) string {
 	var s string
 	switch v := value.(type) {
@@ -168,9 +169,9 @@ func FormatStabilizerSettingValue(d StabilizerSettingDef, value any) string {
 	return s
 }
 
-// mustCoerceUnlimited returns d.Unlimited in the same Go type
-// ParseStabilizerSettingValue produces - safe to call only when
-// d.HasUnlimited() is true.
+// mustCoerceUnlimited returns d.Unlimited in the Go type that
+// ParseStabilizerSettingValue makes. Call it only when d.HasUnlimited() is
+// true.
 func mustCoerceUnlimited(d StabilizerSettingDef) any {
 	switch d.Type {
 	case StabilizerSettingInt:

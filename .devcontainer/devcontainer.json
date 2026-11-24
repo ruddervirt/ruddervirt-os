@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Codespaces / Dev Container for RudderVirt OS.
+// Codespaces and Dev Container for Rudder Virt OS.
 //
-// Based on the prebuilt Go dev container image (Go preinstalled and on PATH), plus
-// Docker-in-Docker so `make iso` builds the installer ISO right inside Codespaces.
-// Docker-IN-docker (not docker-outside-of-docker) is used on purpose: the inner
-// daemon shares this container's filesystem, so the `-v out:/output` bind mount in
-// `make iso` resolves correctly.
+// It uses the prebuilt Go dev container image (Go is installed and on PATH),
+// and adds Docker-in-Docker, so `make iso` builds the installer ISO in
+// Codespaces. It uses Docker-in-Docker and not docker-outside-of-docker, on
+// purpose. The inner daemon shares the file system of this container, so the
+// `-v out:/output` bind mount in `make iso` resolves correctly.
 //
-// The dev container's distro is independent of what we build: the ISO is always built
-// in the fedora:latest builder (see Dockerfile) and tests run against the canonical
-// Fedora CoreOS image (see Makefile), regardless of this base.
+// The distribution of the dev container does not affect the build. The ISO
+// is always built in the fedora:latest builder (see Dockerfile), and the
+// tests use the standard Fedora CoreOS image (see Makefile), for any base
+// image here.
 //
-// Note: testing the ISO by *booting* it (`make boot`) needs /dev/kvm, which Codespaces
-// does not provide — do full boot tests on a KVM host. See CONTRIBUTING.md.
+// Note: a boot test of the ISO (`make boot`) needs /dev/kvm, which
+// Codespaces does not have. Do full boot tests on a KVM host.
 {
   "name": "ruddervirt-os",
   "image": "mcr.microsoft.com/devcontainers/go:1-bookworm",
@@ -35,8 +36,8 @@
       ]
     }
   },
-  // make drives the Makefile; python3 runs the ignition render script. Both are apt
-  // packages on this Debian-based image.
+  // make runs the Makefile, and python3 runs the ignition render script.
+  // Both are apt packages on this Debian image.
   "onCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends make python3",
   "postCreateCommand": "go version && docker --version",
   "remoteUser": "vscode"

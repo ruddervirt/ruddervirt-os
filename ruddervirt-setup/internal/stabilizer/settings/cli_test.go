@@ -11,7 +11,7 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// deploymentJSON builds a fake `kubectl get deploy stabilizer -o json`
+// deploymentJSON makes a fake `kubectl get deploy stabilizer -o json`
 // response with the given container env vars.
 func deploymentJSON(env map[string]string) string {
 	var b strings.Builder
@@ -34,10 +34,11 @@ func helmChartJSON(values map[string]any) string {
 	return string(out)
 }
 
-// helmChartJSONFull is helmChartJSON plus the version/chart/valuesContent
-// fields the guarded version-upgrade flow (stabilizer_upgrade.go) and the
-// effectiveValues merge (LoadStabilizerSettingsState) also need - kept
-// separate since most existing tests only care about spec.values.
+// helmChartJSONFull is helmChartJSON with the version, chart, and
+// valuesContent fields. The guarded version upgrade flow (upgrade.go in
+// internal/stabilizer) and the effectiveValues merge
+// (LoadStabilizerSettingsState) need them. It is a separate function,
+// because most tests use only spec.values.
 func helmChartJSONFull(version, chart, valuesContent string, values map[string]any) string {
 	out, _ := json.Marshal(map[string]any{"spec": map[string]any{
 		"values":        values,
@@ -48,9 +49,9 @@ func helmChartJSONFull(version, chart, valuesContent string, values map[string]a
 	return string(out)
 }
 
-// baseAppliedEnv is a full set of applied SETTING_* values matching every
-// vendored setting's default, plus a fixed HELM_CHART_NAMESPACE/NAME pair -
-// the steady-state, fully-settled starting point most tests build on.
+// baseAppliedEnv is a full set of applied SETTING_* values that match the
+// default of each setting, with a fixed HELM_CHART_NAMESPACE and
+// HELM_CHART_NAME. It is the steady starting state for most tests.
 func baseAppliedEnv() map[string]string {
 	return map[string]string{
 		"HELM_CHART_NAMESPACE":                    "kube-system",
@@ -206,14 +207,14 @@ func TestLoadStabilizerSettingsState(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err = %v, want nil", err)
 		}
-		// values (maxCPU: 16) must win over valuesContent (maxCPU: 8) - the
-		// override side of the merge.
+		// values (maxCPU: 16) must win over valuesContent (maxCPU: 8). This
+		// tests the override side of the merge.
 		cpu, ok := GetByPath(state.DeclaredValues, "aileron.buildLimits.maxCPU")
 		if !ok || cpu != float64(16) {
 			t.Errorf("aileron.buildLimits.maxCPU = %v (ok=%v), want 16 (values overrides valuesContent)", cpu, ok)
 		}
-		// image.tag only lives in valuesContent - must still be visible in
-		// the merged view (this was the exact gap the merge fixes).
+		// image.tag exists only in valuesContent, and it must still show in
+		// the merged view. The merge fixes exactly this gap.
 		tag, ok := GetByPath(state.DeclaredValues, "aileron.image.tag")
 		if !ok || tag != "1.2.3" {
 			t.Errorf("aileron.image.tag = %v (ok=%v), want \"1.2.3\" from valuesContent alone", tag, ok)
@@ -268,7 +269,7 @@ func TestPrintStabilizerSettingsReport(t *testing.T) {
 		DeclaredValues: map[string]any{
 			"aileron": map[string]any{
 				"buildLimits": map[string]any{
-					"maxCPU": float64(16), // declared differs from applied (8) - rollout pending
+					"maxCPU": float64(16), // Declared is not applied (8), so a rollout is pending.
 				},
 			},
 		},
@@ -431,9 +432,9 @@ func TestApplyStabilizerSettingsChanges(t *testing.T) {
 		if b, ok := wd.(bool); !ok || b != false {
 			t.Errorf("watchdog.enabled = %v (%T), want the BOOLEAN false", wd, wd)
 		}
-		// Never rewrite spec.values wholesale - only spec.values itself and
-		// nothing else (chart/version/failurePolicy/metadata) should appear
-		// anywhere in the patch.
+		// Never replace spec.values completely. The patch must contain only
+		// spec.values, and nothing else (chart, version, failurePolicy,
+		// metadata).
 		if strings.Contains(patchArg, "failurePolicy") || strings.Contains(patchArg, "\"version\"") || strings.Contains(patchArg, "\"chart\"") {
 			t.Errorf("patch touches fields it must never touch: %s", patchArg)
 		}

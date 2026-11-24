@@ -9,32 +9,33 @@ import (
 	"ruddervirt-setup/internal/exec"
 )
 
-// Placeholder is one __TOKEN__ -> value substitution for RenderAndApply.
+// Placeholder is one __TOKEN__ -> value replacement for RenderAndApply.
 type Placeholder struct {
 	Token string
 	Value string
 }
 
-// RenderAndApply is the "write the embedded manifest to disk, read it back,
-// substitute placeholders, write the result to a tempfile, kubectl apply
-// it" idiom shared, byte-identically, by internal/k3s's applyKubeOvn,
-// internal/aileron's ApplyAileron, internal/stabilizer's applyStabilizer,
-// and internal/multus's ApplyMultus.
+// RenderAndApply writes the embedded manifest to disk and reads it back.
+// Then it replaces the placeholders, writes the result to a temporary file,
+// and runs kubectl apply on it. These callers use it with the same bytes:
+// applyKubeOvn in internal/k3s, ApplyAileron in internal/aileron,
+// applyStabilizer in internal/stabilizer, and ApplyMultus in
+// internal/multus.
 //
-// Each caller's own poll/wait phase (if any) is deliberately not part of
-// this helper, since that differs across them: kube-ovn waits on live
-// workload rollouts, not a Job; multus doesn't wait at all; aileron/
-// stabilizer poll for a helm-install Job (see
-// internal/k3s.WaitForHelmInstallJob, which can't live here since
-// internal/k3s already imports this package).
+// The wait after the apply is not part of this function on purpose, because
+// it is different for each caller. kube-ovn waits for live workload
+// rollouts, not for a Job. multus does not wait. aileron and stabilizer wait
+// for a helm-install Job (see internal/k3s.WaitForHelmInstallJob). That
+// function cannot be here, because internal/k3s already imports this
+// package.
 //
-// ch/wrap are the caller's tea.Msg channel/wrapper, write is the caller's
-// privileged file-write primitive (internal/config.WritePrivileged) - this
-// package has none of its own. manifestFile is the embedded manifest's
-// relative path (passed through to WriteManifestFile). tempFilePrefix
-// names the tempfile (os.CreateTemp(tempFilePrefix + "-*.yaml")) - kept as
-// a parameter since it isn't automatically derivable from manifestFile in
-// general.
+// ch and wrap are the tea.Msg channel and wrapper of the caller. write is
+// the privileged file-write function of the caller
+// (internal/config.WritePrivileged). This package has none of its own.
+// manifestFile is the relative path of the embedded manifest, which goes to
+// WriteManifestFile. tempFilePrefix names the temporary file
+// (os.CreateTemp(tempFilePrefix + "-*.yaml")). It is a parameter, because it
+// cannot always come from manifestFile.
 func RenderAndApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, manifestFile, tempFilePrefix string, placeholders []Placeholder) error {
 	if err := WriteManifestFile(ch, wrap, write, manifestFile); err != nil {
 		return err
@@ -47,10 +48,11 @@ func RenderAndApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg,
 	return renderSubstituteApply(ch, wrap, kubectlBin, tempFilePrefix, data, placeholders)
 }
 
-// renderSubstituteApply is RenderAndApply's substitute/tempfile/apply half,
-// split out so it's directly unit-testable against fabricated template
-// bytes - RenderAndApply's own template read comes from a fixed, root-owned
-// OS path a non-privileged test process can't place a file at ahead of time.
+// renderSubstituteApply is the second half of RenderAndApply: the
+// replacement, the temporary file, and the apply. It is a separate function
+// so that unit tests can give it test template bytes. RenderAndApply reads
+// the template from a fixed OS path that root owns, and a test process
+// without privilege cannot put a file there.
 func renderSubstituteApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, kubectlBin, tempFilePrefix string, data []byte, placeholders []Placeholder) error {
 	rendered := string(data)
 	for _, p := range placeholders {

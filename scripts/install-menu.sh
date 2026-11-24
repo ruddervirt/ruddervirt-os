@@ -1,34 +1,35 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# pre-install script for `coreos-installer iso customize --pre-install`.
-# Runs as part of the boot-time auto-install service BEFORE installation.
-# Presents an interactive menu on the console so the operator can choose the
-# destination disk, then writes an installer config fragment that
-# coreos-installer reads to set --dest-device.
+# This is the pre-install script for `coreos-installer iso customize
+# --pre-install`. It runs as part of the auto-install service at boot, before
+# the install. It shows an interactive menu on the console, so the operator
+# can select the target disk. Then it writes an installer configuration
+# fragment that coreos-installer reads to set --dest-device.
 set -euo pipefail
 
 INSTALLER_D="/etc/coreos/installer.d"
 DEST_FILE="${INSTALLER_D}/99-dest-device.yaml"
 
-# Minimum target disk size. The Ignition config in server.bu resizes the root
-# partition to 102400 MiB (100 GiB); we require 2x that (200 GiB) so the
-# operator has room for /var and other use on top of the OS.
+# The minimum size of the target disk. The Ignition configuration in
+# server.bu makes the root partition 102400 MiB (100 GiB). The script
+# requires two times that (200 GiB), so the operator has space for /var and
+# other use on top of the OS.
 MIN_DISK_MIB=204800
 MIN_DISK_BYTES=$((MIN_DISK_MIB * 1024 * 1024))
 
-# Bind stdio to the operator console. The auto-install service has no
-# interactive stdin; /dev/console is the kernel/systemd-directed operator
-# console (VGA tty OR serial), which is more robust than hardcoding /dev/tty1
-# that would be wrong on headless/serial systems.
+# Connect stdio to the operator console. The auto-install service has no
+# interactive stdin. /dev/console is the operator console that the kernel and
+# systemd select (VGA tty or serial). This is more reliable than a fixed
+# /dev/tty1, which is wrong on headless and serial systems.
 if [[ -c /dev/console ]]; then
   exec </dev/console >/dev/console 2>&1
 fi
 
-# coreos-installer runs this as an early-boot service, so systemd's "[ OK ]
-# Started ..." status lines and kernel log spam interleave with our prompt on
-# the console. Silence both while we run, and restore on exit so the operator
-# still sees install/boot progress afterward.
+# coreos-installer runs this as an early-boot service. Thus the "[ OK ]
+# Started ..." status lines of systemd and kernel log messages mix with the
+# prompt on the console. Stop both while the script runs, and restore them on
+# exit, so the operator still sees the install and boot progress after.
 restore_console() {
   kill -s RTMIN+20 1 2>/dev/null || true   # systemd: re-enable show-status
 }
@@ -37,8 +38,8 @@ kill -s RTMIN+21 1 2>/dev/null || true     # systemd: disable show-status
 if [[ -w /proc/sys/kernel/printk ]]; then
   /usr/bin/printf '%s\n' "1 4 1 7" > /proc/sys/kernel/printk 2>/dev/null || true
 fi
-# Let PID 1 process the signal and any in-flight status lines flush, then clear
-# the screen so prior boot output doesn't clutter the menu.
+# Let PID 1 handle the signal and print any pending status lines. Then clear
+# the screen, so earlier boot output does not fill the menu.
 /usr/bin/sleep 1
 /usr/bin/printf '\033[2J\033[3J\033[H'
 
@@ -51,24 +52,25 @@ banner() {
 }
 fail() { say "ERROR: $*" >&2; exit 1; }
 
-# Confirm a destructive selection by requiring the operator to type "yes".
+# For a destructive selection, the operator must type "yes" to confirm.
 confirm_wipe() {
   local dev="$1"
-  banner "CONFIRM: ${dev} will be WIPED and the OS installed onto it"
+  banner "CONFIRM: The installer ERASES ${dev} and installs the OS on it"
   while :; do
     /usr/bin/printf "Type 'yes' to ERASE %s and continue, or 'no' to abort: " "${dev}"
     local reply
-    read -r reply || fail "No input received on console; aborting."
+    read -r reply || fail "No input on the console. Stopping the install."
     case "${reply}" in
       yes|YES|y|Y) return 0 ;;
-      no|NO|n|N)   fail "Aborted by user." ;;
-      *)           say "Please type 'yes' or 'no'." ;;
+      no|NO|n|N)   fail "Stopped by the operator." ;;
+      *)           say "Type 'yes' or 'no'." ;;
     esac
   done
 }
 
-# Reduce a source device (partition or whole disk) to its parent whole disk and
-# record it as part of the live boot medium to exclude from candidates.
+# Change a source device (a partition or a whole disk) to its parent whole
+# disk. Record it as part of the live boot medium, which the candidate list
+# leaves out.
 live_disks=""
 add_live_disk() {
   local dev="$1" pk
@@ -81,7 +83,7 @@ add_live_disk() {
   fi
 }
 
-# Resolve the device(s) backing the live environment so we never offer them.
+# Find the devices of the live environment, so the script never offers them.
 for mp in / /run/media/iso /sysroot /boot; do
   src="$(/usr/bin/findmnt -nro SOURCE --target "${mp}" 2>/dev/null | /usr/bin/head -n1 || true)"
   add_live_disk "${src}"
@@ -98,7 +100,7 @@ is_live_disk() {
   return 1
 }
 
-# Enumerate candidate whole disks: TYPE==disk, excluding pseudo devices and the
+# List the candidate whole disks: TYPE==disk, without pseudo devices and the
 # live boot medium.
 candidates=()
 labels=()
@@ -126,15 +128,15 @@ while read -r name type; do
 done < <(/usr/bin/lsblk -dpno NAME,TYPE)
 
 banner "Rudder Virt OS installer: select the installation disk"
-say "WARNING: the chosen disk will be COMPLETELY ERASED."
+say "WARNING: The installer erases ALL data on the disk that you select."
 say ""
 
 chosen=""
 if [[ "${#candidates[@]}" -eq 0 ]]; then
-  fail "No eligible installation disks found (excluding the live boot medium and any disk smaller than ${MIN_DISK_MIB} MiB). Aborting install."
+  fail "No disk can hold the install. The list leaves out the live boot medium and each disk smaller than ${MIN_DISK_MIB} MiB. Stopping the install."
 elif [[ "${#candidates[@]}" -eq 1 ]]; then
   chosen="${candidates[0]}"
-  say "Exactly one eligible disk found:"
+  say "One disk can hold the install:"
   say "  ${labels[0]}"
 else
   say "Available disks:"
@@ -146,7 +148,7 @@ else
   say ""
   while :; do
     /usr/bin/printf 'Enter the number of the disk to install onto [1-%d]: ' "${#candidates[@]}"
-    read -r reply || fail "No input received on console; aborting."
+    read -r reply || fail "No input on the console. Stopping the install."
     if [[ "${reply}" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= ${#candidates[@]} )); then
       chosen="${candidates[$((reply - 1))]}"
       break
@@ -155,8 +157,8 @@ else
   done
 fi
 
-[[ -n "${chosen}" ]] || fail "No disk chosen."
-[[ -b "${chosen}" ]] || fail "Chosen path is not a block device: ${chosen}"
+[[ -n "${chosen}" ]] || fail "No disk selected."
+[[ -b "${chosen}" ]] || fail "The selected path is not a block device: ${chosen}"
 
 confirm_wipe "${chosen}"
 
@@ -168,4 +170,4 @@ say ""
 say "Selected installation disk: ${chosen}"
 say "Wrote ${DEST_FILE}:"
 /usr/bin/cat "${DEST_FILE}"
-say "Proceeding with installation onto ${chosen} ..."
+say "Starting the install on ${chosen} ..."

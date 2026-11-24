@@ -14,34 +14,36 @@ import (
 	"ruddervirt-setup/internal/storage"
 )
 
-// prepareStorageStep adapts storage.PrepareStorageDevice to the installsteps.Step
-// shape (install_steps.go), which - like every installsteps.Step - only accepts
-// (cfg config.Config, ch chan<- installsteps.StepMsg).
+// prepareStorageStep connects storage.PrepareStorageDevice to the
+// installsteps.Step shape (install_steps.go). Like each installsteps.Step,
+// it accepts only (cfg config.Config, ch chan<- installsteps.StepMsg).
 func prepareStorageStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Preparing storage device"
 
-	// The storage engine is cluster-wide, but this step formats THIS host's
-	// disk for it, so a joining node whose config disagrees with the cluster
-	// would prepare a layout the cluster can't use - then sit in "Waiting for
-	// all services to become ready" for 30 minutes against a namespace that
-	// doesn't exist. This step runs after "Enabling and starting k3s", so by
-	// now a joining node has joined and the cluster can simply be asked.
+	// The storage engine applies to the full cluster, but this step formats
+	// the disk of this host for it. If the configuration of a joining node
+	// does not agree with the cluster, the node prepares a layout that the
+	// cluster cannot use. Then it waits 30 minutes in "Waiting for all
+	// services to become ready" for a namespace that does not exist. This
+	// step runs after "Enabling and starting k3s", so a joining node has
+	// already joined, and the code can ask the cluster.
 	//
-	// Refusing here is the only moment it's cheap: PrepareStorageDevice
-	// writes the engine marker, which locks the storage.engine SettingField
-	// (see config.go) and makes an OS reinstall the only way back. Detection
-	// failing (no engine installed yet - the normal case while the first node
-	// bootstraps - or no reachable cluster) falls through to the configured
-	// engine.
+	// This is the only time that a refusal costs little.
+	// PrepareStorageDevice writes the engine marker, which locks the
+	// storage.engine SettingField (see config.go). After that, only an OS
+	// reinstall can change the engine. If the detection fails, the step uses
+	// the configured engine. This happens when no engine is installed yet,
+	// which is usual while the first node starts, or when no cluster is
+	// reachable.
 	//
-	// status.K3sServiceActive is a mandatory gate before trusting ANY kubectl
-	// result below, not an optimization: until k3s is installed
-	// /usr/local/bin/k3s is a shebang-less placeholder (see server.bu), and
-	// the kubectl wrapper execs it - POSIX shell's ENOEXEC fallback then runs
-	// it as an empty script, so kubectl exits 0 and every `get` reads as a
-	// SUCCESS. internal/status documents the same trap for the home screen.
-	// Without this, a false success would make DetectClusterEngine name an
-	// engine at random and refuse a perfectly good node.
+	// Each kubectl result below must check status.K3sServiceActive first. It
+	// is not only an optimization. Until k3s is installed,
+	// /usr/local/bin/k3s is a placeholder with no shebang (see server.bu),
+	// and the kubectl wrapper runs it. The ENOEXEC fallback of the POSIX
+	// shell then runs it as an empty script, so kubectl exits with 0 and
+	// each `get` looks like a success. internal/status documents the same
+	// problem for the home screen. Without this check, a false success makes
+	// DetectClusterEngine name a random engine and refuse a good node.
 	if status.K3sServiceActive() {
 		if detected, ok := storage.DetectClusterEngine(kubectlBinPath); ok && detected != cfg.Storage.Engine {
 			ch <- stepDoneMsg{Label: label, Err: fmt.Errorf(
@@ -50,13 +52,13 @@ func prepareStorageStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 			return
 		}
 
-		// Preparing the disk is pointless on a node no CSI node plugin will
-		// ever schedule onto, and nothing downstream notices: the engine's
-		// pods are Ready on the other nodes, so "Waiting for all services to
-		// become ready" passes and the install reports success while this
-		// host silently contributes no storage at all. Only a verdict the
-		// cluster actually gave us (ok) counts - an unregistered node or an
-		// unreachable cluster falls through.
+		// Disk preparation has no use on a node where no CSI node plugin can
+		// run, and nothing later shows the problem. The pods of the engine
+		// are Ready on the other nodes, so "Waiting for all services to
+		// become ready" passes, and the install reports success. But this
+		// host gives no storage. Only a result that the cluster really gave
+		// (ok) counts. A node that is not registered, or a cluster that is
+		// not reachable, continues to the next check.
 		if node, err := os.Hostname(); err == nil {
 			name := strings.ToLower(strings.TrimSpace(node))
 			if labelled, ok := storage.NodeIsStorageCapable(kubectlBinPath, name); ok && !labelled {
@@ -73,12 +75,12 @@ func prepareStorageStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	ch <- stepDoneMsg{Label: label, Err: storage.PrepareStorageDevice(cfg.Storage.Engine, ch, wrapStepOutput, config.WritePrivileged)}
 }
 
-// planStorageDevice previews prepareStorageStep, reusing the same
-// storage.AppliedStorageEngine() marker check. Reports BLOCKED rather than a
-// false "will prepare disk for X" if a hand-edited config disagrees with the
-// disk's locked engine - Settings already prevents picking a different
-// engine once the marker exists (config.go), but the preview stays honest
-// regardless of how cfg got here.
+// planStorageDevice shows a preview of prepareStorageStep. It uses the same
+// storage.AppliedStorageEngine() marker check. If a configuration that a
+// person edited manually does not agree with the locked engine of the disk,
+// it reports BLOCKED and not a false "will prepare disk for X". Settings
+// already prevents a different engine after the marker exists (config.go),
+// but the preview stays correct for each origin of cfg.
 func planStorageDevice(cfg config.Config) string {
 	if applied, err := storage.AppliedStorageEngine(); err == nil {
 		if applied == cfg.Storage.Engine {

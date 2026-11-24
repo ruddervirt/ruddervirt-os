@@ -8,35 +8,36 @@ import (
 	"ruddervirt-setup/internal/k3s"
 )
 
-// hostnameLocked reports whether the hostname must no longer change: k3s.service
-// (installSteps' "Enabling and starting k3s") starts `k3s server` with no
-// --node-name flag (see k3sUnitContent, install_steps.go), so k3s registers
-// this node under whatever hostname is live at that moment - changing it
-// afterward would orphan the Node object instead of renaming it.
-// k3s.InstalledK3sVersion (whether the binary is installed) is close enough
-// to "install pipeline has run" to treat as the point of no return, same
-// lock-on-first-irreversible-commitment reasoning as internal/storage's
-// StorageEngineApplied.
+// hostnameLocked reports whether the hostname must not change any more.
 //
-// Stays in package main since it only feeds initialModel/Init's
-// hostname-declared gating, itself package-main-only (model.go).
+// k3s.service (the "Enabling and starting k3s" step of installSteps) starts
+// `k3s server` with no --node-name flag (see k3sUnitContent in
+// install_steps.go). Thus k3s registers this node with the hostname that is
+// live at that time. A later change of the hostname leaves the old Node
+// object orphaned and does not rename it. k3s.InstalledK3sVersion (is the
+// binary installed?) is close enough to "the install pipeline ran" to be the
+// point of no return. StorageEngineApplied in internal/storage uses the same
+// rule: lock at the first change that cannot be undone.
+//
+// It stays in package main, because only the hostname check of initialModel
+// and Init uses it, and that check is only in package main (model.go).
 func hostnameLocked() bool {
 	_, ok := k3s.InstalledK3sVersion()
 	return ok
 }
 
-// hostnameDeclaredMsg carries finalizeHostnameDeclaredCmd's result back into
-// Update - used both when the operator just set a hostname through
-// screenHostnameChange, and when Init() finds the hostname already
-// customized outside this flow (see finalizeHostnameDeclaredCmd).
+// hostnameDeclaredMsg carries the result of finalizeHostnameDeclaredCmd back
+// into Update. It is used when the operator just set a hostname on
+// screenHostnameChange. It is also used when Init() finds that the hostname
+// was already changed outside this flow (see finalizeHostnameDeclaredCmd).
 type hostnameDeclaredMsg struct {
 	cfg config.Config
 	err error
 }
 
-// finalizeHostnameDeclaredCmd persists cfg.System.HostnameDeclared=true so
-// future launches/"configure" entries skip re-checking the live hostname -
-// same reasoning as finalizePasswordChangeCmd in password.go.
+// finalizeHostnameDeclaredCmd saves cfg.System.HostnameDeclared=true, so
+// later launches and "configure" entries do not read the live hostname
+// again. finalizePasswordChangeCmd in password.go has the same reason.
 func finalizeHostnameDeclaredCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		cfg.System.HostnameDeclared = true

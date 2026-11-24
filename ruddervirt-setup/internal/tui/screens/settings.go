@@ -15,17 +15,18 @@ import (
 	"ruddervirt-setup/internal/tui"
 )
 
-// SettingsModel is the Settings screen's sub-model (screenSettings) - the
-// cursor/scroll/editing/picking UI state for browsing and editing
-// config.SettingFields (plus, in situ, live stabilizer-cluster-backed
-// settings once adopted - see Rows below).
+// SettingsModel is the sub-model of the Settings screen (screenSettings). It
+// holds the UI state for the cursor, the scroll, the edit, and the picker,
+// to browse and edit config.SettingFields. After an adoption, it also shows
+// the live stabilizer settings from the cluster in the same table (see Rows
+// below).
 //
-// Deliberately has no Saving/Error fields, unlike PasswordModel/
-// HostnameModel: screenUpdateVersions (UpdateModel) reads AND writes the
-// same "saving.../error" feedback (settingsSaving/settingsError in
-// model.go). Anything read by another screen stays on the root Model, so
-// those two stay root-owned and are threaded through View via
-// SettingsViewParams instead of duplicated here.
+// It has no Saving or Error fields, on purpose, unlike PasswordModel and
+// HostnameModel. screenUpdateVersions (UpdateModel) reads and writes the
+// same "saving..." and error text (settingsSaving and settingsError in
+// model.go). State that another screen reads stays on the root Model. Thus
+// those two fields stay on the root Model, and View gets them through
+// SettingsViewParams. They are not copied here.
 type SettingsModel struct {
 	Cursor       int
 	Scroll       int
@@ -34,35 +35,38 @@ type SettingsModel struct {
 	ShowNetwork  bool
 	Input        textinput.Model
 
-	// Picker sub-mode for select-type fields (config.SettingField.Options !=
-	// nil) and boolean stabilizer settings: Enter opens it instead of the
-	// free-text edit box above.
+	// The picker sub-mode is for select fields (config.SettingField.Options
+	// is not nil) and for boolean stabilizer settings. Enter opens it in
+	// place of the free-text edit box above.
 	Picking     bool
 	PickCursor  int
 	PickScroll  int
 	PickOptions []string
 }
 
-// SettingsRow is one row in the Settings table: either a real
-// config.SettingField (nested, i.e. indented, if it belongs to a
-// collapsible group), a row backed by LIVE stabilizer cluster state
-// (StabilizerDef - non-nil once stabilizer has been adopted, one per entry
-// in settings.StabilizerSettingDefs) instead of config.Config/
-// config.SettingField, or one of the synthetic toggle/action rows.
+// SettingsRow is one row in the Settings table. It is one of these:
+//
+//   - A real config.SettingField. It is nested (indented) if it belongs to
+//     a group that can collapse.
+//   - A row from the live stabilizer cluster state (StabilizerDef), not from
+//     config.Config and config.SettingField. StabilizerDef is not nil after
+//     stabilizer is adopted, with one row for each entry in
+//     settings.StabilizerSettingDefs.
+//   - One of the generated toggle or action rows.
 type SettingsRow struct {
 	Field           config.SettingField
 	IsNetworkToggle bool
 	IsToggle        bool
 	Nested          bool
-	// IsStabilizerAction marks the synthetic "Adopt to ruddervirt.com"
-	// action row - see Rows below.
+	// IsStabilizerAction marks the generated "Adopt to ruddervirt.com"
+	// action row. See Rows below.
 	IsStabilizerAction bool
 	StabilizerDef      *settings.StabilizerSettingDef
 }
 
-// NetworkSetupLabel is the toggle row that expands/collapses the local
-// physical network fields (interface, addressing, and static IP details)
-// nested beneath it.
+// NetworkSetupLabel is the toggle row that opens and closes the local
+// physical network fields below it (the interface, the addressing, and the
+// static IP details).
 func NetworkSetupLabel(expanded bool) string {
 	if expanded {
 		return "▼ Local physical network setup"
@@ -70,8 +74,8 @@ func NetworkSetupLabel(expanded bool) string {
 	return "▶ Local physical network setup"
 }
 
-// AdvancedSettingsLabel is the toggle row that expands/collapses the
-// advanced (rarely-changed) fields nested beneath it.
+// AdvancedSettingsLabel is the toggle row that opens and closes the advanced
+// fields below it. These fields change rarely.
 func AdvancedSettingsLabel(expanded bool) string {
 	if expanded {
 		return "▼ Advanced settings"
@@ -79,24 +83,22 @@ func AdvancedSettingsLabel(expanded bool) string {
 	return "▶ Advanced settings"
 }
 
-// Rows lays out the Settings table in display order, taking
-// cfg/stabilizerDetected as parameters instead of reaching for root Model
-// fields directly (both are read by other screen groups too - see this
-// file's doc comment):
+// Rows lays out the Settings table in display order. It takes cfg and
+// stabilizerDetected as parameters and does not use the root Model fields
+// directly, because other screen groups also read them (see the doc comment
+// of this file). The order is:
 //
-//  1. The "Local physical network setup" toggle row (where
-//     interface_name/addressing used to sit directly) - expanding it
-//     reveals the interface and addressing fields, plus (only when
-//     addressing is static) the static IP/prefix/gateway/DNS fields, all
-//     nested one level.
-//  2. Any remaining plain fields (automatic updates, k3s version, ...).
-//  3. The "Advanced settings" toggle row, then its fields when expanded.
+//  1. The "Local physical network setup" toggle row. When it is open, it
+//     shows the interface and addressing fields. For static addressing only,
+//     it also shows the static IP, prefix, gateway, and DNS fields. All of
+//     them are nested one level.
+//  2. The other plain fields (automatic updates, k3s version, and others).
+//  3. The "Advanced settings" toggle row, and its fields when it is open.
 //
-// Apply isn't one of these rows - it's rendered as its own fixed action
-// bar below the table (see View), one cursor position past the last row
-// here (ScrollCursor). That keeps it reachable by pressing Down past the
-// end of the list while always staying visible at the bottom of the page,
-// regardless of scroll.
+// Apply is not one of these rows. It is a fixed action bar below the table
+// (see View), one cursor position after the last row here (ScrollCursor).
+// Thus the operator can get to it with Down after the end of the list, and
+// it is always visible at the bottom of the page, at any scroll position.
 func (m SettingsModel) Rows(cfg config.Config, stabilizerDetected bool) []SettingsRow {
 	var plain []SettingsRow
 	var network []SettingsRow
@@ -107,10 +109,10 @@ func (m SettingsModel) Rows(cfg config.Config, stabilizerDetected bool) []Settin
 		case f.UpdateScreen:
 			continue // lives on the Update screen instead
 		case f.Key == "system.aileron_ui_enabled" && stabilizerDetected:
-			// Once stabilizer manages Aileron, this config.Config-backed
-			// field is permanently locked - substitute the live row in
-			// this field's own slot instead, so there's exactly one place
-			// to find/change it, and it's actually editable again.
+			// When stabilizer manages Aileron, this field from config.Config
+			// is always locked. Put the live row in the same place, so the
+			// operator finds and changes the value in one place, and the
+			// value is editable again.
 			if def, ok := settings.StabilizerSettingByKey("aileron_ui_enabled"); ok {
 				plain = append(plain, SettingsRow{StabilizerDef: &def})
 			}
@@ -138,8 +140,8 @@ func (m SettingsModel) Rows(cfg config.Config, stabilizerDetected bool) []Settin
 			rows = append(rows, SettingsRow{Field: f, Nested: true})
 		}
 		if stabilizerDetected {
-			// Every stabilizer setting EXCEPT aileron_ui_enabled, which
-			// already has its own row above - never list it twice.
+			// All stabilizer settings except aileron_ui_enabled, which
+			// already has its own row above. Never show it two times.
 			for i := range settings.StabilizerSettingDefs {
 				d := settings.StabilizerSettingDefs[i]
 				if d.Key == "aileron_ui_enabled" {
@@ -148,19 +150,19 @@ func (m SettingsModel) Rows(cfg config.Config, stabilizerDetected bool) []Settin
 				rows = append(rows, SettingsRow{StabilizerDef: &d, Nested: true})
 			}
 		} else {
-			// Nested under Advanced, not a plain row - this is a rare,
-			// high-consequence, coordinated-with-ruddervirt action, not
-			// something that belongs alongside everyday settings.
+			// This row is under Advanced, not a plain row. It is a rare
+			// action with large effects, which the operator must coordinate
+			// with Rudder Virt. It does not belong with the usual settings.
 			rows = append(rows, SettingsRow{IsStabilizerAction: true, Nested: true})
 		}
 	}
 	return rows
 }
 
-// ScrollCursor caps Cursor at the last real table row for scroll-window
-// purposes - Apply lives in its own fixed footer below the table (see
-// Rows), never inside the scrolling window, so it should never pull the
-// table into scrolling one row further than its content requires.
+// ScrollCursor limits Cursor to the last real table row for the scroll
+// window. Apply is in its own fixed footer below the table (see Rows), never
+// in the scroll window. Thus it must never make the table scroll one row
+// more than its content needs.
 func (m SettingsModel) ScrollCursor(cfg config.Config, stabilizerDetected bool) int {
 	if last := len(m.Rows(cfg, stabilizerDetected)) - 1; m.Cursor > last {
 		return last
@@ -168,11 +170,11 @@ func (m SettingsModel) ScrollCursor(cfg config.Config, stabilizerDetected bool) 
 	return m.Cursor
 }
 
-// Up moves the cursor (picker or table, whichever is active) up by one,
-// re-clamping scroll - called directly from app.go on tea.KeyUp while
-// screenSettings is current, same named-navigation-method shape as
-// MenuModel.Up. A no-op while Editing (the free-text input owns arrow keys
-// then, same as every other edit box in this app).
+// Up moves the cursor of the picker or the table, whichever is active, up by
+// one, and limits the scroll again. app.go calls it directly on tea.KeyUp
+// while screenSettings is the current screen, like MenuModel.Up. While
+// Editing is true, it does nothing, because the free-text input uses the
+// arrow keys then, like each other edit box in this application.
 func (m SettingsModel) Up(cfg config.Config, stabilizerDetected bool, visibleRows int) SettingsModel {
 	if m.Picking {
 		if m.PickCursor > 0 {
@@ -190,9 +192,10 @@ func (m SettingsModel) Up(cfg config.Config, stabilizerDetected bool, visibleRow
 	return m
 }
 
-// Down mirrors Up - see its doc comment. len(Rows(...)), not -1: one
-// cursor position past the last real row lands on Apply, the fixed action
-// bar pinned below the table (see ScrollCursor).
+// Down is the opposite of Up. See its doc comment. The limit is
+// len(Rows(...)), not len - 1, because one cursor position after the last
+// real row is Apply, the fixed action bar below the table (see
+// ScrollCursor).
 func (m SettingsModel) Down(cfg config.Config, stabilizerDetected bool, visibleRows int) SettingsModel {
 	if m.Picking {
 		if m.PickCursor < len(m.PickOptions)-1 {
@@ -210,14 +213,15 @@ func (m SettingsModel) Down(cfg config.Config, stabilizerDetected bool, visibleR
 	return m
 }
 
-// Reset clears Cursor/Scroll/Editing/ShowAdvanced/ShowNetwork back to the
-// screen's just-entered state - called from app.go every time Settings is
-// (re)entered from elsewhere (a fresh landing, not the in-place
-// Picking/Editing cancel Esc already handles). Deliberately leaves
-// Picking/PickCursor/PickScroll/Input/PickOptions untouched: every call
-// site reaches this only after those were already zeroed by an earlier
-// full reset (see package doc on the generic cross-group Esc handler),
-// which clears them explicitly alongside this call instead.
+// Reset sets Cursor, Scroll, Editing, ShowAdvanced, and ShowNetwork back to
+// the start state of the screen. app.go calls it each time Settings opens
+// from another place (a new start, not the cancel of Picking or Editing,
+// which Esc already handles).
+//
+// It does not change Picking, PickCursor, PickScroll, Input, or PickOptions,
+// on purpose. Each caller gets here only after an earlier full reset already
+// set those to zero (see the package doc about the general Esc handler).
+// That reset clears them explicitly together with this call.
 func (m SettingsModel) Reset() SettingsModel {
 	m.Cursor = 0
 	m.Scroll = 0
@@ -227,33 +231,34 @@ func (m SettingsModel) Reset() SettingsModel {
 	return m
 }
 
-// Update forwards key presses to Input. screenSettings' own arrow-key
-// list/picker navigation (Up/Down above) and its Enter-key dispatch (which
-// touches cross-group state: cfg, the version/stabilizer caches, and other
-// screens' confirm flows - installConfirmOrigin,
-// screenStabilizerAileronCheck, screenStabilizerSettingsConfirm) stay in
-// app.go, called directly against this struct's fields - same convention
-// as PasswordModel's Esc handling.
+// Update sends key presses to Input. The arrow-key navigation of the list
+// and the picker (Up and Down above) stays in app.go. The Enter dispatch
+// also stays in app.go, because it uses state from other groups: cfg, the
+// version and stabilizer caches, and the confirm flows of other screens
+// (installConfirmOrigin, screenStabilizerAileronCheck,
+// screenStabilizerSettingsConfirm). app.go uses the fields of this struct
+// directly, like for the Esc handling of PasswordModel.
 func (m SettingsModel) Update(msg tea.Msg) (SettingsModel, tea.Cmd) {
 	var cmd tea.Cmd
 	m.Input, cmd = m.Input.Update(msg)
 	return m, cmd
 }
 
-// SettingsViewParams bundles the cross-group state View needs beyond m
-// itself - cfg, the version/stabilizer caches, and the shared saving/error
-// feedback text (also written by screenUpdateVersions, see SettingsModel's
-// doc comment) - so it stays on the root Model rather than being
-// duplicated onto this struct.
+// SettingsViewParams holds the state from other groups that View needs, in
+// addition to m: cfg, the version and stabilizer caches, and the shared
+// saving and error text. screenUpdateVersions also writes that text (see the
+// doc comment of SettingsModel). Thus the values stay on the root Model and
+// are not copied onto this struct.
 type SettingsViewParams struct {
 	Cfg                     config.Config
 	Versions                config.VersionCache
 	StabilizerSettingsState *settings.StabilizerSettingsState
-	// StabilizerValue computes a StabilizerDef row's display value - a
-	// callback rather than a direct internal/stabilizer/settings call, since
-	// the underlying logic (stabilizerSettingListValue) deliberately stays a
-	// package-main bridge function in stabilizer_settings_tui.go (see
-	// StabilizerSettingsModel's doc comment for why).
+	// StabilizerValue calculates the display value of a StabilizerDef row.
+	// It is a callback and not a direct call to
+	// internal/stabilizer/settings, because the logic
+	// (stabilizerSettingListValue) stays a bridge function in
+	// stabilizer_settings_tui.go of package main, on purpose. See the doc
+	// comment of StabilizerSettingsModel for the reason.
 	StabilizerValue func(settings.StabilizerSettingDef, *settings.StabilizerSettingsState) string
 	Error           string
 	Saving          bool
@@ -261,8 +266,8 @@ type SettingsViewParams struct {
 	VisibleRows     int
 }
 
-// View renders screenSettings - both the picker overlay and the main
-// table/edit-prompt view.
+// View renders screenSettings: the picker overlay, and the main table and
+// edit prompt.
 func (m SettingsModel) View(p SettingsViewParams) string {
 	if m.Picking {
 		row := m.Rows(p.Cfg, p.Versions.StabilizerDetected)[m.Cursor]
@@ -294,11 +299,11 @@ func (m SettingsModel) View(p SettingsViewParams) string {
 
 		s := "\n" + tui.TitleStyle.Render("Settings") + fmt.Sprintf("\n\nSelect %s:\n\n", pickLabel)
 		if row.StabilizerDef != nil {
-			// Stabilizer/Aileron settings come from stabilizer-settings.yaml
-			// with no in-app documentation elsewhere in this screen (unlike
-			// a config.Config-backed field, whose label is usually
-			// self-explanatory) - show what it does before asking the
-			// operator to pick a value for it.
+			// The stabilizer and Aileron settings come from
+			// stabilizer-settings.yaml, and this screen has no other
+			// description of them. The label of a config.Config field
+			// usually explains itself, but these do not. Thus show what the
+			// setting does before the operator selects a value.
 			s += tui.WrapHelp(row.StabilizerDef.Summary, p.TermWidth) + "\n"
 			if row.StabilizerDef.Detail != "" && row.StabilizerDef.Detail != row.StabilizerDef.Summary {
 				s += tui.WrapHelp(row.StabilizerDef.Detail, p.TermWidth) + "\n"
@@ -352,8 +357,8 @@ func (m SettingsModel) View(p SettingsViewParams) string {
 		case r.IsToggle:
 			return AdvancedSettingsLabel(m.ShowAdvanced)
 		case r.IsStabilizerAction:
-			// Nested (see Rows), so indented like every other advanced
-			// field for consistent alignment.
+			// This field is nested (see Rows), so it has the same indent as
+			// the other advanced fields.
 			return "  Adopt to ruddervirt.com"
 		case r.StabilizerDef != nil && r.Nested:
 			return "  " + r.StabilizerDef.Key
@@ -449,9 +454,9 @@ func (m SettingsModel) View(p SettingsViewParams) string {
 		s += tui.HelpStyle.Render(fmt.Sprintf("  ↓ %d more below", total-end)) + "\n"
 	}
 
-	// Apply: a fixed action bar below the table, not one of its rows -
-	// always visible at the bottom of the page regardless of scroll. One
-	// cursor position past the last real row selects it.
+	// Apply is a fixed action bar below the table, not a table row. It is
+	// always visible at the bottom of the page, at any scroll position. One
+	// cursor position after the last real row selects it.
 	s += tui.RenderApplyBar(tableWidth, "Apply (install / re-apply)", m.Cursor == total)
 
 	if m.Editing {
@@ -485,10 +490,9 @@ func (m SettingsModel) View(p SettingsViewParams) string {
 	return s
 }
 
-// clampScroll adjusts scroll so cursor stays within the visible window -
-// duplicated from package main's view.go, which has its own identical copy
-// for other screens' scroll handling. Not yet reconciled into one shared
-// helper.
+// clampScroll changes scroll so that cursor stays in the visible window.
+// view.go in package main has an identical copy for the scroll of other
+// screens. The two copies are not yet one shared function.
 func clampScroll(scroll, cursor, visible int) int {
 	if cursor < scroll {
 		scroll = cursor
@@ -502,10 +506,9 @@ func clampScroll(scroll, cursor, visible int) int {
 	return scroll
 }
 
-// fitCell truncates s with an ellipsis if it's longer than width, or pads
-// it with spaces to exactly width otherwise, keeping the Settings table's
-// columns aligned regardless of content length - duplicated from package
-// main's view.go, see clampScroll's doc comment for why.
+// fitCell cuts s and adds an ellipsis if s is longer than width. If not, it
+// adds spaces until s is exactly width long. Thus the columns of the
+// Settings table stay aligned for any content length.
 func fitCell(s string, width int) string {
 	w := runewidth.StringWidth(s)
 	if w > width {

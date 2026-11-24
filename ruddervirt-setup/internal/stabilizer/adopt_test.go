@@ -16,10 +16,10 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// encodeHelmReleaseSecretData reproduces Helm v3's own release-storage
-// encoding (json -> gzip -> base64) for a fixture manifest - the exact
-// input shape decodeHelmReleaseManifest expects once the Kubernetes API's
-// own base64 layer has already been stripped (see k8sSecretGetJSON.Data).
+// encodeHelmReleaseSecretData makes the release-storage encoding of Helm v3
+// (json, then gzip, then base64) for a fixture manifest. This is the exact
+// input that decodeHelmReleaseManifest expects after the Kubernetes API
+// base64 layer is removed (see k8sSecretGetJSON.Data).
 func encodeHelmReleaseSecretData(t *testing.T, manifest string) []byte {
 	t.Helper()
 	j, err := json.Marshal(helmReleaseRecord{Manifest: manifest})
@@ -160,7 +160,7 @@ func TestFilterLiveManifest(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			line := strings.Join(args, " ")
 			gets = append(gets, line)
-			// Mirror real kubectl: a bare CRD Kind doesn't resolve.
+			// Act like real kubectl: a plain CRD Kind does not resolve.
 			if strings.Contains(line, "get NetworkAttachmentDefinition ") {
 				return exectest.Outcome{Out: []byte(`error: the server doesn't have a resource type "NetworkAttachmentDefinition"`), Err: exectest.ErrFake}
 			}
@@ -422,10 +422,10 @@ func TestAdoptAileronStep(t *testing.T) {
 	})
 }
 
-// drainStrings collects every installsteps.StepOutputMsg already buffered
-// on ch without blocking the caller (ch stays open). Mirrors package
-// main's k3s_bridge_test.go drainStrings, kept as an independent copy since
-// this package's tests can't import package main.
+// drainStrings collects each installsteps.StepOutputMsg that is already in
+// the buffer of ch, and does not block the caller (ch stays open). It is a
+// separate copy of drainStrings in k3s_bridge_test.go of package main,
+// because the tests of this package cannot import package main.
 func drainStrings(ch chan installsteps.StepMsg) []string {
 	var out []string
 	for {
@@ -440,8 +440,8 @@ func drainStrings(ch chan installsteps.StepMsg) []string {
 	}
 }
 
-// lastStepDone drains ch and returns the final installsteps.StepDoneMsg,
-// failing the test if none arrived.
+// lastStepDone reads all messages from ch and returns the last
+// installsteps.StepDoneMsg. If no such message arrives, the test fails.
 func lastStepDone(t *testing.T, ch chan installsteps.StepMsg) installsteps.StepDoneMsg {
 	t.Helper()
 	var last *installsteps.StepDoneMsg

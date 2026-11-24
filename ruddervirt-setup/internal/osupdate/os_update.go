@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package osupdate holds the Fedora CoreOS base image's update flow
-// ("rpm-ostree upgrade"), distinct from internal/selfupdate (which updates
-// the ruddervirt-setup binary). Named to disambiguate from app.go's Bubble
-// Tea Update() router - an unrelated "update" in the Elm-architecture sense.
+// Package osupdate holds the update flow for the Fedora CoreOS base image
+// ("rpm-ostree upgrade"). internal/selfupdate is different: it updates the
+// ruddervirt-setup binary. The name osupdate is also different from the
+// Bubble Tea Update() router in app.go, which is not related.
 package osupdate
 
 import (
@@ -17,25 +17,27 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// RpmOstreeBinPath is the FCOS base image's rpm-ostree, also used by
-// install_steps.go for layered-package installs; here it drives the Update
-// screen's "Operating system" row.
+// RpmOstreeBinPath is rpm-ostree in the Fedora CoreOS base image.
+// install_steps.go also uses it to install layered packages. Here, it runs
+// the "Operating system" row of the Update screen.
 const RpmOstreeBinPath = "/usr/bin/rpm-ostree"
 
-// osUpdateAvailableCheckTimeout bounds OSUpdateAvailable's background check:
-// "upgrade --check" does a real network fetch, unlike the plain
-// systemctl/kubectl probes internal/status is sized for.
+// osUpdateAvailableCheckTimeout is the time limit for the background check
+// in OSUpdateAvailable. "upgrade --check" downloads data over the network.
+// The timeouts in internal/status are for local systemctl and kubectl
+// probes, which are faster.
 const osUpdateAvailableCheckTimeout = 20 * time.Second
 
-// UpdateStepLabel is the single step OSUpdateSteps runs.
+// UpdateStepLabel is the label of the one step that OSUpdateSteps runs.
 const UpdateStepLabel = "Updating operating system"
 
-// OSUpdateSteps is the Update screen's "OS Packages" row pipeline:
-// `rpm-ostree upgrade --bypass-driver` stages the latest deployment
-// immediately, bypassing Zincati's own update-driver scheduling
-// (config.SystemConfig.AutoUpdate/WriteZincatiConfig) - an explicit
-// operator-requested update, distinct from the background auto-update
-// toggle. Does NOT reboot; the staged deployment applies on next reboot.
+// OSUpdateSteps is the pipeline for the "OS Packages" row of the Update
+// screen. `rpm-ostree upgrade --bypass-driver` stages the latest deployment
+// immediately. It does not wait for the Zincati update schedule
+// (config.SystemConfig.AutoUpdate and WriteZincatiConfig). This is an update
+// that the operator asks for, which is different from the automatic update
+// setting. The step does not reboot. The staged deployment starts at the
+// next reboot.
 var OSUpdateSteps = []installsteps.Step{
 	{
 		Label: UpdateStepLabel,
@@ -48,15 +50,16 @@ var OSUpdateSteps = []installsteps.Step{
 }
 
 // CurrentOSVersion reads VERSION_ID from /etc/os-release for the Update
-// screen - world-readable, needing no privilege unlike the rest of this
-// package. Best-effort: an empty return (missing file, no VERSION_ID) just
-// leaves the row blank, never an error.
+// screen. Any user can read the file, so this function needs no privilege.
+// The other functions in this package need privilege. If the file or
+// VERSION_ID is missing, the function returns an empty string and the row
+// stays empty. It never returns an error.
 func CurrentOSVersion() string {
 	return CurrentOSVersionFromPath("/etc/os-release")
 }
 
-// CurrentOSVersionFromPath is CurrentOSVersion with the path pulled out so
-// tests can point it at a fixture instead of the real /etc/os-release.
+// CurrentOSVersionFromPath is CurrentOSVersion with the path as a parameter.
+// Tests use it with a fixture file in place of /etc/os-release.
 func CurrentOSVersionFromPath(path string) string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -70,15 +73,17 @@ func CurrentOSVersionFromPath(path string) string {
 	return ""
 }
 
-// OSUpdateAvailable runs `rpm-ostree upgrade --check` to refresh rpm-ostree's
-// cached-update state (exit code ignored - it's non-zero when there's simply
-// nothing new), then greps `rpm-ostree status` for the "AvailableUpdate"
-// stanza header, which rpm-ostree only prints once a newer deployment is
-// found (the same contract coreos/rpm-ostree's own
-// tests/vmcheck/test-autoupdate-check.sh asserts). Unlike OSUpdateSteps,
-// this must never risk a password prompt fighting bubbletea's raw-terminal
-// mode, so it uses the same non-interactive/best-effort path as
-// internal/status: any failure just means false, never a visible error.
+// OSUpdateAvailable runs `rpm-ostree upgrade --check` to refresh the cached
+// update state of rpm-ostree. It ignores the exit code, because the code is
+// not zero when there is no update. Then it searches the output of
+// `rpm-ostree status` for the "AvailableUpdate" header. rpm-ostree prints
+// that header only when it finds a newer deployment. The rpm-ostree test
+// tests/vmcheck/test-autoupdate-check.sh relies on the same behavior.
+//
+// This function must never cause a password prompt, because a prompt
+// conflicts with the raw terminal mode of bubbletea. OSUpdateSteps can
+// prompt, but this function cannot. So it uses the same non-interactive path
+// as internal/status. Any failure returns false and shows no error.
 func OSUpdateAvailable() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), osUpdateAvailableCheckTimeout)
 	defer cancel()

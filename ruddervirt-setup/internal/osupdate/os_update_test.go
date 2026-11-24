@@ -13,9 +13,10 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// lastStepDone drains ch and returns the final installsteps.StepDoneMsg,
-// failing the test if none arrived - a package-local copy of package main's
-// adopt_test.go helper, since this package can't import package main.
+// lastStepDone reads all messages from ch and returns the last
+// installsteps.StepDoneMsg. If no such message arrives, the test fails. It
+// is a copy of the helper in adopt_test.go in package main, because this
+// package cannot import package main.
 func lastStepDone(t *testing.T, ch chan installsteps.StepMsg) installsteps.StepDoneMsg {
 	t.Helper()
 	var last *installsteps.StepDoneMsg

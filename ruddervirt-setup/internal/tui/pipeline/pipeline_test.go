@@ -15,12 +15,12 @@ import (
 	"ruddervirt-setup/internal/installsteps"
 )
 
-// drain runs cmd (and every cmd it returns via Update) until the pipeline
-// reaches Done/Failed, failing loudly instead of hanging if the message
-// stream dries up first. Mirrors app_test.go's confirm-screen pattern:
-// without draining, a test that only reads the first message can leave its
-// goroutine reading a channel after the test exits, racing a later test's
-// exec.DefaultRunner swap.
+// drain runs cmd, and each cmd that Update returns, until the pipeline is
+// Done or Failed. If the messages stop first, it fails the test and does not
+// hang. It uses the same pattern as the confirm screens in app_test.go. A
+// test that reads only the first message can leave its goroutine on a
+// channel after the test ends. That goroutine then races with the
+// exec.DefaultRunner change of a later test.
 func drain(t *testing.T, m Model, cmd tea.Cmd, cfg config.Config) Model {
 	t.Helper()
 	for i := 0; ; i++ {
@@ -108,7 +108,7 @@ func TestPipelineStopsAndMarksFailedOnStepError(t *testing.T) {
 	if last != "✗ second: boom" {
 		t.Fatalf("last log = %q, want %q", last, "✗ second: boom")
 	}
-	// "third" must never have run.
+	// "third" must never run.
 	for _, l := range m.Logs {
 		if l == "running third" {
 			t.Fatal("step \"third\" ran after \"second\" failed - pipeline must stop, not continue")
@@ -148,8 +148,8 @@ func TestViewRendersRunningDoneAndFailed(t *testing.T) {
 	}
 }
 
-// TestViewTailsLogsToVisibleLines confirms View caps the rendered log to
-// the last visibleLines entries, "tail -f" style.
+// TestViewTailsLogsToVisibleLines makes sure that View shows only the last
+// visibleLines entries of the log, like "tail -f".
 func TestViewTailsLogsToVisibleLines(t *testing.T) {
 	m := Model{Logs: []string{"one", "two", "three", "four", "five"}}
 	out := m.View("Title", "done", "failed", 2)
@@ -161,8 +161,8 @@ func TestViewTailsLogsToVisibleLines(t *testing.T) {
 	}
 }
 
-// waitStep blocks until the pipeline is aborted, then ends the way a real
-// step does when its command is SIGTERMed.
+// waitStep blocks until the pipeline is aborted. Then it ends like a real
+// step ends when its command gets SIGTERM.
 func waitStep(label string) installsteps.Step {
 	return installsteps.Step{
 		Label: label,
@@ -174,9 +174,9 @@ func waitStep(label string) installsteps.Step {
 	}
 }
 
-// TestHandleEscArmsThenAborts: the first Esc only arms (an accidental press
-// mid-install must not stop it), any other key disarms, a second Esc aborts
-// the running step, and nothing after it launches.
+// TestHandleEscArmsThenAborts: the first Esc only arms the abort, because an
+// accidental press during an install must not stop it. Any other key disarms
+// it. A second Esc aborts the running step, and no later step starts.
 func TestHandleEscArmsThenAborts(t *testing.T) {
 	t.Cleanup(exec.BeginSteps)
 	launchedSecond := make(chan struct{}, 1)
@@ -223,9 +223,9 @@ func TestHandleEscArmsThenAborts(t *testing.T) {
 	}
 }
 
-// TestHandleEscAbandonsAStuckStep: a step that ignores the abort can be
-// abandoned with a third Esc, and its late messages are dropped (readFromCh
-// returns nil) rather than reaching whatever pipeline runs next.
+// TestHandleEscAbandonsAStuckStep: a third Esc abandons a step that ignores
+// the abort. The late messages of the step are dropped (readFromCh returns
+// nil) and do not go to the next pipeline.
 func TestHandleEscAbandonsAStuckStep(t *testing.T) {
 	t.Cleanup(exec.BeginSteps)
 	release := make(chan struct{})
@@ -257,8 +257,8 @@ func TestHandleEscAbandonsAStuckStep(t *testing.T) {
 }
 
 // TestAbortAfterStepSucceedsStopsBeforeNextStep: if the running step
-// finishes successfully just as the abort lands, the pipeline still stops
-// there instead of launching the next step.
+// succeeds at the same time as the abort, the pipeline still stops there and
+// does not start the next step.
 func TestAbortAfterStepSucceedsStopsBeforeNextStep(t *testing.T) {
 	t.Cleanup(exec.BeginSteps)
 	m, cmd := New([]installsteps.Step{step("first", nil), step("second", nil)}, config.Config{})

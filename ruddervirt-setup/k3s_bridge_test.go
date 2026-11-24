@@ -16,10 +16,10 @@ import (
 	versionspkg "ruddervirt-setup/internal/versions"
 )
 
-// drainStrings collects every stepOutputMsg sent to ch without blocking the
-// caller - callers still hold ch open, so this only reads what's already
-// buffered. Used by adopt_test.go and other package-main tests that drive
-// installsteps.Step-shaped functions directly.
+// drainStrings collects each stepOutputMsg sent to ch and does not block the
+// caller. Callers still keep ch open, so it reads only the messages that are
+// already in the buffer. adopt_test.go and other package main tests that run
+// functions with the installsteps.Step shape directly use it.
 func drainStrings(ch chan installsteps.StepMsg) []string {
 	var out []string
 	for {
@@ -51,12 +51,12 @@ func TestResolveK3sVersion(t *testing.T) {
 	}
 }
 
-// TestJoinPlanHelpersOnANodeWithNoK3sConfig pins the default (single-node)
-// branch of the join-detection previews, which is what every existing install
-// gets. The joining branches are covered where their logic lives, against an
-// injected reader - see internal/k3s's TestNodeMembership and
-// TestConfigIsOperatorOwned - since these helpers deliberately hardcode
-// os.ReadFile and the real /etc paths.
+// TestJoinPlanHelpersOnANodeWithNoK3sConfig tests the default (single-node)
+// branch of the join-detection previews, which each existing install gets.
+// The tests of the join branches are where their logic is, with a fake
+// reader (see TestNodeMembership and TestConfigIsOperatorOwned in
+// internal/k3s). These helpers use os.ReadFile and the real /etc paths, on
+// purpose.
 func TestJoinPlanHelpersOnANodeWithNoK3sConfig(t *testing.T) {
 	if _, err := os.Stat(k3s.ClusterConfigPath); err == nil {
 		t.Skipf("%s exists on this host: the no-config branch isn't reachable", k3s.ClusterConfigPath)
@@ -76,8 +76,8 @@ func TestJoinPlanHelpersOnANodeWithNoK3sConfig(t *testing.T) {
 	}
 }
 
-// TestSkipWhenJoiningIsANoOpWithoutAJoinTarget: the guard must never swallow
-// a step on a node that bootstraps its own cluster.
+// TestSkipWhenJoiningIsANoOpWithoutAJoinTarget: the check must never skip a
+// step on a node that starts its own cluster.
 func TestSkipWhenJoiningIsANoOpWithoutAJoinTarget(t *testing.T) {
 	if _, err := os.Stat(k3s.ClusterConfigPath); err == nil {
 		t.Skipf("%s exists on this host: the no-config branch isn't reachable", k3s.ClusterConfigPath)
@@ -91,11 +91,11 @@ func TestSkipWhenJoiningIsANoOpWithoutAJoinTarget(t *testing.T) {
 	}
 }
 
-// TestJoinPlanHelpersOnAJoiningNode is the mirror of the test above, and the
-// one that actually runs on a node configured to join a cluster - including
-// `make test-container` with a hand-placed /etc/rancher/k3s/config.yaml,
-// which is how the join path gets exercised against a real filesystem rather
-// than an injected reader. Exactly one of the two tests runs per environment.
+// TestJoinPlanHelpersOnAJoiningNode is the opposite of the test above. It
+// runs on a node that is configured to join a cluster. This includes `make
+// test-container` with a manually placed /etc/rancher/k3s/config.yaml, which
+// tests the join path on a real file system and not with a fake reader.
+// Exactly one of the two tests runs in each environment.
 func TestJoinPlanHelpersOnAJoiningNode(t *testing.T) {
 	server := k3s.NodeMembership(os.ReadFile).JoinServer
 	if server == "" {
@@ -116,9 +116,9 @@ func TestJoinPlanHelpersOnAJoiningNode(t *testing.T) {
 		t.Errorf("planApplyManifests() = %q, want a skip line", got)
 	}
 
-	// "Applying kube-ovn" is the one cluster-wide step with no join skip -
-	// it is what labels this node kube-ovn/role=master and puts it in
-	// ovn-central's NODE_IPS, so it must be previewed as running even on a
+	// "Applying kube-ovn" is the one cluster-wide step with no join skip. It
+	// labels this node kube-ovn/role=master and puts it in the NODE_IPS of
+	// ovn-central. Thus the preview must show it as running, also on a
 	// joining node with nothing to upgrade.
 	if got := planApplyKubeOvn(config.Config{}); !strings.Contains(got, "will run") || !strings.Contains(got, "ovn-central") {
 		t.Errorf("planApplyKubeOvn() = %q, want it to say kube-ovn runs and joins ovn-central", got)
@@ -134,11 +134,11 @@ func TestJoinPlanHelpersOnAJoiningNode(t *testing.T) {
 	}
 }
 
-// TestJoinPlanHelpersOnAnUnreadableConfig: a config placed with sudo at mode
-// 0600 must surface as a loud plan line rather than a silent "new cluster"
-// preview, since the pipeline then refuses to render over it (see
-// internal/k3s.RenderK3sConfigStep). Runs under `make test-container` with
-// such a config in place; skipped everywhere else.
+// TestJoinPlanHelpersOnAnUnreadableConfig: a configuration with mode 0600
+// from sudo must show as a clear plan line, not as a quiet "new cluster"
+// preview, because the pipeline then refuses to render over it (see
+// internal/k3s.RenderK3sConfigStep). It runs under `make test-container`
+// with such a configuration. It is skipped in all other places.
 func TestJoinPlanHelpersOnAnUnreadableConfig(t *testing.T) {
 	if _, err := os.ReadFile(k3s.ClusterConfigPath); !errors.Is(err, os.ErrPermission) {
 		t.Skipf("%s is readable or absent on this host", k3s.ClusterConfigPath)
@@ -162,17 +162,18 @@ func TestJoinPlanHelpersOnAnUnreadableConfig(t *testing.T) {
 	}
 }
 
-// TestPrepareStorageStepRefusesAnEngineMismatch: the engine is cluster-wide
-// but the disk prep is this host's, so a joining node whose config disagrees
-// must be stopped BEFORE PrepareStorageDevice writes the engine marker -
-// after that, storage.engine locks and only an OS reinstall can change it.
+// TestPrepareStorageStepRefusesAnEngineMismatch: the engine applies to the
+// full cluster, but the disk preparation applies to this host. Thus a
+// joining node whose configuration does not agree must stop before
+// PrepareStorageDevice writes the engine marker. After that, storage.engine
+// is locked, and only an OS reinstall can change it.
 func TestPrepareStorageStepRefusesAnEngineMismatch(t *testing.T) {
 	fake := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
-		// k3s is up, so kubectl results can be trusted.
+		// k3s is up, so the kubectl results are correct.
 		if exectest.CmdContains(name, args, "is-active", "k3s.service") {
 			return exectest.Outcome{}
 		}
-		// A cluster already running longhorn.
+		// A cluster that already runs longhorn.
 		if exectest.CmdContains(name, args, "get", "csidriver", "driver.longhorn.io") {
 			return exectest.Outcome{}
 		}
@@ -203,9 +204,9 @@ func TestPrepareStorageStepRefusesAnEngineMismatch(t *testing.T) {
 	}
 }
 
-// TestPrepareStorageStepProceedsWhenNoClusterEngineExists covers the first
-// node's own install, where the engine isn't applied until a later step -
-// detection must fall through to the configured engine, not block.
+// TestPrepareStorageStepProceedsWhenNoClusterEngineExists tests the install
+// of the first node, where a later step applies the engine. The detection
+// must use the configured engine and must not block.
 func TestPrepareStorageStepProceedsWhenNoClusterEngineExists(t *testing.T) {
 	fake := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		return exectest.Outcome{Err: exectest.ErrFake}
@@ -218,22 +219,23 @@ func TestPrepareStorageStepProceedsWhenNoClusterEngineExists(t *testing.T) {
 	if ok {
 		t.Fatalf("DetectClusterEngine() = (%q, true), want no engine detected", detected)
 	}
-	// With nothing detected prepareStorageStep falls through to
-	// storage.PrepareStorageDevice, which is covered in internal/storage -
-	// driving it here would touch this machine's real disks.
+	// When nothing is detected, prepareStorageStep goes on to
+	// storage.PrepareStorageDevice, which internal/storage tests. A call
+	// here uses the real disks of this machine.
 }
 
-// TestPrepareStorageStepIgnoresKubectlUntilK3sIsUp guards the ENOEXEC trap
-// internal/status documents: before k3s is installed, /usr/local/bin/k3s is a
-// shebang-less placeholder that the kubectl wrapper execs, so every kubectl
-// call exits 0. Trusting that would have DetectClusterEngine name an engine
-// off a bogus success and refuse a perfectly good first node.
+// TestPrepareStorageStepIgnoresKubectlUntilK3sIsUp tests the ENOEXEC problem
+// that internal/status documents. Before k3s is installed,
+// /usr/local/bin/k3s is a placeholder with no shebang, and the kubectl
+// wrapper runs it. Thus each kubectl call exits with 0. If the code trusted
+// that, DetectClusterEngine names an engine from a false success and refuses
+// a good first node.
 func TestPrepareStorageStepIgnoresKubectlUntilK3sIsUp(t *testing.T) {
 	fake := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		if exectest.CmdContains(name, args, "is-active", "k3s.service") {
 			return exectest.Outcome{Err: exectest.ErrFake} // k3s not running
 		}
-		return exectest.Outcome{} // everything else "succeeds", as the placeholder would
+		return exectest.Outcome{} // Each other command "succeeds", like the placeholder does.
 	}}
 
 	ch := make(chan installsteps.StepMsg, 16)
@@ -248,16 +250,17 @@ func TestPrepareStorageStepIgnoresKubectlUntilK3sIsUp(t *testing.T) {
 	}
 }
 
-// TestPrepareStorageStepRefusesAnUnlabelledNode: every storage engine's CSI
-// node plugin selects on ruddervirt=metal, so a joining node without it gets
-// no plugin - and nothing downstream notices, because the engine's pods are
-// Ready on every other node and the install reports success.
+// TestPrepareStorageStepRefusesAnUnlabelledNode: the CSI node plugin of each
+// storage engine selects on ruddervirt=metal, so a joining node without the
+// label gets no plugin. Nothing later shows the problem, because the pods of
+// the engine are Ready on each other node, and the install reports success.
 func TestPrepareStorageStepRefusesAnUnlabelledNode(t *testing.T) {
 	fake := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		if exectest.CmdContains(name, args, "is-active", "k3s.service") {
 			return exectest.Outcome{}
 		}
-		// Cluster engine matches this node's config, so only the label is wrong.
+		// The cluster engine matches the configuration of this node, so only
+		// the label is wrong.
 		if exectest.CmdContains(name, args, "get", "csidriver", "local.csi.openebs.io") {
 			return exectest.Outcome{}
 		}
@@ -288,8 +291,9 @@ func TestPrepareStorageStepRefusesAnUnlabelledNode(t *testing.T) {
 	}
 }
 
-// TestPrepareStorageStepAcceptsALabelledNode is the other side: a correctly
-// labelled node whose engine matches must fall through to the real disk prep.
+// TestPrepareStorageStepAcceptsALabelledNode is the other side. A node with
+// the correct label and a matching engine must go on to the real disk
+// preparation.
 func TestPrepareStorageStepAcceptsALabelledNode(t *testing.T) {
 	probed := false
 	fake := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
@@ -323,19 +327,21 @@ func TestPrepareStorageStepAcceptsALabelledNode(t *testing.T) {
 	if done == nil {
 		t.Fatal("prepareStorageStep sent no stepDoneMsg")
 	}
-	// It proceeds into PrepareStorageDevice, which fails against the fake's
-	// disk commands - the point is that it got PAST both cluster guards.
+	// It goes on to PrepareStorageDevice, which fails on the disk commands
+	// of the fake. The purpose is to show that it passed both cluster
+	// checks.
 	if done.Err != nil && strings.Contains(done.Err.Error(), "ruddervirt=metal") {
 		t.Errorf("prepareStorageStep err = %q, want it past the label guard", done.Err)
 	}
 }
 
-// TestClusterUpgradePending is the gate that decides whether a joining node
-// skips a cluster-wide step or runs it to apply an upgrade. Two properties
-// matter and pull in opposite directions: a real version difference has to
-// be detected (or an upgrade driven from this node silently does nothing),
-// and an unknown must never count as a difference (or a failed probe
-// re-applies the CNI / KubeVirt CR to a live production cluster).
+// TestClusterUpgradePending tests the check that decides whether a joining
+// node skips a cluster-wide step or runs it to apply an upgrade. Two
+// properties are important, and they pull in opposite directions. The check
+// must find a real version difference, or an upgrade from this node does
+// nothing with no message. An unknown value must never count as a
+// difference, or a failed probe applies the CNI or the KubeVirt CR again to
+// a live production cluster.
 func TestClusterUpgradePending(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Versions.KubeOVN = "v1.15.32"
@@ -365,9 +371,9 @@ func TestClusterUpgradePending(t *testing.T) {
 			wantName: "multus",
 		},
 		{
-			// The regression: a node whose config predates an upgrade
-			// applied elsewhere used to count "different" as "pending" and
-			// roll the cluster back.
+			// The regression: a node whose configuration was older than an
+			// upgrade from another node counted "different" as "pending" and
+			// rolled the cluster back.
 			name: "cluster is AHEAD of this node's stale config - not an upgrade",
 			live: map[string]string{"versions.multus": "v4.4.0"},
 			keys: prepareK3sStepKeys,
@@ -428,11 +434,11 @@ func TestClusterUpgradePending(t *testing.T) {
 	}
 }
 
-// TestDesiredClusterVersionMatchesWhatTheStepsApply: clusterUpgradePending's
-// answer is only meaningful if "desired" is the same string the step will
-// actually hand to the apply functions. A fallback that drifted from a step's
-// own resolution would make a joining node either skip a real upgrade or
-// re-apply forever.
+// TestDesiredClusterVersionMatchesWhatTheStepsApply: the answer of
+// clusterUpgradePending is correct only if "desired" is the same string that
+// the step gives to the apply functions. If a fallback differs from the
+// version that a step uses, a joining node skips a real upgrade or applies
+// again forever.
 func TestDesiredClusterVersionMatchesWhatTheStepsApply(t *testing.T) {
 	empty := config.Config{}
 	cases := map[string]string{
@@ -448,17 +454,17 @@ func TestDesiredClusterVersionMatchesWhatTheStepsApply(t *testing.T) {
 		}
 	}
 
-	// Every key the step checks must resolve to something, or
-	// clusterUpgradePending would silently ignore that component.
+	// Each key that the step checks must resolve to a value. If not,
+	// clusterUpgradePending ignores that component with no message.
 	for _, key := range prepareK3sStepKeys {
 		if desiredClusterVersion(config.DefaultConfig(), key) == "" {
 			t.Errorf("desiredClusterVersion(%q) = \"\", so clusterUpgradePending can never see it change", key)
 		}
 	}
 
-	// And every cluster-scoped field internal/config reconciles must be
-	// covered here too - otherwise a version could be reconciled into config
-	// that no step's pending-check ever looks at.
+	// Each cluster-scoped field that internal/config merges must also be
+	// here. If not, a version can be merged into the configuration that no
+	// pending check of a step looks at.
 	for _, key := range config.ClusterScopedVersionFields {
 		if desiredClusterVersion(config.DefaultConfig(), key) == "" {
 			t.Errorf("config.ClusterScopedVersionFields names %q but desiredClusterVersion has no case for it", key)
@@ -466,11 +472,12 @@ func TestDesiredClusterVersionMatchesWhatTheStepsApply(t *testing.T) {
 	}
 }
 
-// TestClusterVersionConflict covers the pre-write check every cluster-wide
-// step runs: fail when the cluster moved off what this session saw
-// (another node upgraded mid-session), fall back to "never downgrade" when
-// the session never saw a version, and never block on unknowns or on a
-// component that already matches.
+// TestClusterVersionConflict tests the check that each cluster-wide step
+// runs before it writes. It must fail when the cluster is no longer at the
+// version that this session saw (another node upgraded during the session).
+// It must use the "never downgrade" check when the session never saw a
+// version. It must never block on unknown values, or on a component that
+// already matches.
 func TestClusterVersionConflict(t *testing.T) {
 	base := config.DefaultConfig()
 	base.Versions.Multus = "v4.4.0" // what this node is about to apply

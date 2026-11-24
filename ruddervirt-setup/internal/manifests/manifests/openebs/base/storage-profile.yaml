@@ -1,29 +1,29 @@
-# CDI ships built-in default accessMode/volumeMode for well-known
-# provisioners (Ceph RBD, Longhorn, etc.) but doesn't recognize
-# local.csi.openebs.io - without this override, the auto-created
-# "openebs-lvm" StorageProfile's status.claimPropertySets stays empty,
-# CDI can't fill in a DataVolume's PVC template, and any VM whose disk
-# uses this StorageClass fails to provision with ErrClaimNotValid
-# ("Spec is missing accessMode and cannot get access mode from
-# StorageProfile openebs-lvm") - the VM (and anything waiting on it,
-# e.g. Aileron's build coordinator) then hangs forever.
+# CDI has built-in default accessMode and volumeMode values for well-known
+# provisioners (Ceph RBD, Longhorn, and others), but it does not know
+# local.csi.openebs.io. Without this override, status.claimPropertySets of
+# the automatically created "openebs-lvm" StorageProfile stays empty. Then
+# CDI cannot fill in the PVC template of a DataVolume, and each VM whose disk
+# uses this StorageClass fails to provision with ErrClaimNotValid ("Spec is
+# missing accessMode and cannot get access mode from StorageProfile
+# openebs-lvm"). The VM, and anything that waits for it (for example the
+# build coordinator of Aileron), then waits forever.
 #
-# NOT part of base/kustomization.yaml: the StorageProfile CRD is
-# registered by the CDI operator, which ruddervirt-setup/k3s.go's prepareK3sStep
-# applies well after the storage engine's own kustomize overlay - applying
-# this any earlier fails with "no matches for kind StorageProfile in
-# version cdi.kubevirt.io/v1beta1: ensure CRDs are installed first".
-# prepareK3sStep applies this file directly once CDI's CRDs are
-# Established instead.
+# This file is not in base/kustomization.yaml. The CDI operator registers the
+# StorageProfile CRD, and PrepareK3sStep in internal/k3s/k3s.go applies CDI
+# long after the kustomize overlay of the storage engine. An earlier apply
+# fails with "no matches for kind StorageProfile in version
+# cdi.kubevirt.io/v1beta1: ensure CRDs are installed first". Thus
+# PrepareK3sStep applies this file directly, after the CDI CRDs are
+# Established.
 #
-# cloneStrategy: copy forces CDI's host-assisted (byte-copy) clone path.
-# Without this override, CDI auto-picks "snapshot" cloning because
+# cloneStrategy: copy forces the host-assisted (byte-copy) clone path of CDI.
+# Without this override, CDI selects "snapshot" cloning, because
 # manifests/openebs/snapshot-class.yaml registers a VolumeSnapshotClass for
-# this provisioner - but the LVM-LocalPV CSI driver can only *create*
-# snapshots, not restore a PVC *from* one: CreateVolume with a snapshot
-# source always fails with "rpc error: code = Unimplemented", so any clone
-# (e.g. Aileron cloning its cached source image into a new VM's disk) would
-# retry forever and never complete.
+# this provisioner. But the LVM-LocalPV CSI driver can only create snapshots.
+# It cannot restore a PVC from a snapshot: CreateVolume with a snapshot
+# source always fails with "rpc error: code = Unimplemented". Thus each clone
+# (for example when Aileron clones its cached source image into the disk of a
+# new VM) tries again forever and never completes.
 apiVersion: cdi.kubevirt.io/v1beta1
 kind: StorageProfile
 metadata:

@@ -9,12 +9,12 @@ import (
 	"ruddervirt-setup/internal/tui/screens"
 )
 
-// stabilizerFieldScreenInfo returns the title/label/input/help text for
-// whichever of the "Adopt to ruddervirt.com" wizard's plain-text input
-// screens m.current currently is (screenStabilizerZone/NatsPassword/
-// Nebula) - factored out since those screens share an identical
-// single-field layout. Rudder Virt gives each value here. The operator does
-// not choose them, so the help text names the value and does not
+// stabilizerFieldScreenInfo returns the title, label, input, and help text
+// for the plain-text input screen of the "Adopt to ruddervirt.com" wizard
+// that m.current is (screenStabilizerZone, screenStabilizerNatsPassword, or
+// screenStabilizerNebula). It is one function, because those screens have
+// the same one-field layout. Rudder Virt gives each value here. The operator
+// does not choose them, so the help text names the value and does not
 // describe what it does.
 func stabilizerFieldScreenInfo(m model) (title, label string, input textinput.Model, help string) {
 	switch m.current {
@@ -32,24 +32,16 @@ func stabilizerFieldScreenInfo(m model) (title, label string, input textinput.Mo
 	}
 }
 
-// settingsChromeLines is the number of lines the Settings screen spends on
-// its header, footer/help text, scroll indicators, table borders/header
-// row, and the fixed Apply action bar below the table - i.e. everything
-// around the field rows themselves. Subtracted from the terminal height to
-// decide how many fields can be shown at once.
+// settingsChromeLines is the number of lines that the Settings screen uses
+// for everything around the field rows. That is the header, the footer and
+// help text, the scroll indicators, the table borders and header row, and
+// the fixed Apply action bar below the table. The code subtracts it from the
+// terminal height to decide how many fields can show at one time.
 const settingsChromeLines = 20
 
-// networkSetupLabel/advancedSettingsLabel/settingsRow/settingsRows/
-// settingsScrollCursor moved to internal/tui/screens.NetworkSetupLabel/
-// AdvancedSettingsLabel/SettingsRow/SettingsModel.Rows/
-// SettingsModel.ScrollCursor.
-
-// updateVersionsRow/updateVersionsRows/updateVersionsScrollCursor moved to
-// internal/tui/screens.UpdateRow/UpdateRows/UpdateModel.ScrollCursor.
-
 // settingsVisibleRows returns how many setting fields fit in the current
-// terminal height. Falls back to a conservative default before the first
-// tea.WindowSizeMsg arrives.
+// terminal height. Before the first tea.WindowSizeMsg arrives, it uses a
+// safe default.
 func (m model) settingsVisibleRows() int {
 	h := m.termHeight
 	if h <= 0 {
@@ -62,11 +54,11 @@ func (m model) settingsVisibleRows() int {
 	return visible
 }
 
-// updateVisibleRows is settingsVisibleRows for screenUpdateVersions' table,
-// less the lines its "This machine"/"Cluster" section headings take (see
-// screens.UpdateSectionChromeLines). Used for both rendering and Up/Down's
-// scroll clamping so the two always agree. The picker overlay has no
-// headings and keeps using settingsVisibleRows.
+// updateVisibleRows is settingsVisibleRows for the table of
+// screenUpdateVersions, minus the lines of its "This machine" and "Cluster"
+// section headings (see screens.UpdateSectionChromeLines). The render and
+// the scroll limit of Up and Down both use it, so the two always agree. The
+// picker overlay has no headings and uses settingsVisibleRows.
 func (m model) updateVisibleRows() int {
 	visible := m.settingsVisibleRows() - screens.UpdateSectionChromeLines
 	if visible < 1 {
@@ -75,7 +67,7 @@ func (m model) updateVisibleRows() int {
 	return visible
 }
 
-// clampScroll adjusts scroll so cursor stays within the visible window.
+// clampScroll changes scroll so that cursor stays in the visible window.
 func clampScroll(scroll, cursor, visible int) int {
 	if cursor < scroll {
 		scroll = cursor
@@ -89,12 +81,13 @@ func clampScroll(scroll, cursor, visible int) int {
 	return scroll
 }
 
-// installChromeLines mirrors settingsChromeLines for the install log screen.
+// installChromeLines is like settingsChromeLines, for the install log
+// screen.
 const installChromeLines = 5
 
 // installVisibleLogLines returns how many log lines fit in the current
-// terminal height, so the view can tail the log like `tail -f` instead of
-// printing lines the terminal can't show.
+// terminal height. Thus the view shows the end of the log, like `tail -f`,
+// and does not print lines that the terminal cannot show.
 func (m model) installVisibleLogLines() int {
 	h := m.termHeight
 	if h <= 0 {
@@ -106,15 +99,6 @@ func (m model) installVisibleLogLines() int {
 	}
 	return visible
 }
-
-// menuOptions/menuOrder/resolveInput moved to
-// internal/tui/screens.MenuOptions/MenuOrder/ResolveInput.
-
-// saveSettingCmd persists cfg after a settings-field edit - nothing more.
-// Settings only checks and records intent; install is the one place that
-// actually applies it (see the "Applying settings" install step below).
-// Runs as a tea.Cmd since config.SaveConfig shells out via sudo and would
-// otherwise block the UI loop.
 
 func (m model) View() string {
 	switch m.current {

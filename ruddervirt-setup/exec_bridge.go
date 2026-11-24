@@ -4,5 +4,6 @@ package main
 
 import "ruddervirt-setup/internal/installsteps"
 
-// wrapStepOutput adapts a log line to stepOutputMsg for exec.RunStreamed's wrap param.
+// wrapStepOutput changes a log line into a stepOutputMsg, for the wrap
+// parameter of exec.RunStreamed.
 func wrapStepOutput(l string) installsteps.StepMsg { return stepOutputMsg(l) }

@@ -19,21 +19,22 @@ import (
 )
 
 func main() {
-	// Non-interactive subcommand dispatch, checked first: `ruddervirt-setup
+	// Non-interactive subcommands are checked first. `ruddervirt-setup
 	// settings ...` (see internal/stabilizer/settings/cli.go) runs directly
-	// over SSH, bypassing ruddervirt-shell.sh's TUI-launch branch entirely -
-	// no TUI, no RUDDERVIRT_SHELL, no self-update loop needed for it.
+	// over SSH and does not use the TUI branch of ruddervirt-shell.sh. It
+	// needs no TUI, no RUDDERVIRT_SHELL, and no self-update loop.
 	if len(os.Args) > 1 && os.Args[1] == "settings" {
 		os.Exit(settings.RunSettingsCLI(os.Args[2:]))
 	}
-	// Same idea for the non-interactive self-update (Ansible etc.) - see
-	// internal/selfupdate/cli.go.
+	// The same applies to the non-interactive self-update (for Ansible and
+	// similar tools). See internal/selfupdate/cli.go.
 	if len(os.Args) > 1 && os.Args[1] == selfupdate.UpdateFlag {
 		os.Exit(selfupdate.RunUpdateCLI(os.Args[2:]))
 	}
 
-	// RUDDERVIRT_SHELL tells ruddervirt-shell.sh not to re-launch this menu
-	// when a login shell starts inside one of the runShell() sessions below.
+	// RUDDERVIRT_SHELL tells ruddervirt-shell.sh not to start this menu
+	// again when a login shell starts in one of the runShell() sessions
+	// below.
 	os.Setenv("RUDDERVIRT_SHELL", "1")
 
 	opts := tui.ProgramOptions()
@@ -41,21 +42,22 @@ func main() {
 	for {
 		im := initialModel()
 		if !firstRun && (im.current == screenPasswordCheck || im.current == screenHostnameChange) {
-			// initialModel forces these flows whenever still outstanding, which
-			// is right on true first launch but would also force the operator
-			// straight back into them every time this loop rebuilds a model
-			// after k9s/shell (deferring, not completing, one of these leaves it
-			// outstanding). Land on the menu instead - "configure"/"update"
-			// still re-check and re-prompt as needed.
+			// initialModel forces these flows while they are still open.
+			// That is correct on the first launch. But this loop makes a new
+			// model after each k9s or shell session, and an operator can
+			// postpone one of these flows without finishing it. The flow is
+			// then still open, and the operator goes directly back into it
+			// each time. Thus open the menu here. "configure" and "update"
+			// still check again and ask when necessary.
 			im.current = screenMenu
 		}
 		firstRun = false
 
 		p := tea.NewProgram(im, opts...)
 		m, err := p.Run()
-		// Ctrl+C mid-step aborted it (see app.go's tea.KeyCtrlC): give the
-		// SIGTERMed commands time to actually exit, so leaving the menu
-		// never leaves an install command running orphaned behind it.
+		// Ctrl+C during a step aborted it (see tea.KeyCtrlC in app.go). Give
+		// the commands that got SIGTERM time to exit, so no install command
+		// stays orphaned after the menu closes.
 		if execpkg.Aborted() && !execpkg.WaitForAbortedCommands(15*time.Second) {
 			fmt.Println("Warning: A step command did not stop in 15 seconds. It is possibly still running.")
 		}
@@ -70,9 +72,9 @@ func main() {
 		case fm.k9sMode:
 			runK9s()
 		case fm.update.Installed:
-			// main() ignores os.Args, so re-execing with the same argv is safe -
-			// hands control straight to the new binary instead of making the
-			// admin log back in to pick it up.
+			// main() ignores os.Args, so an exec with the same argv is safe.
+			// It gives control directly to the new binary, and the admin
+			// does not need to log in again.
 			exe := selfupdate.InstalledBinaryPath
 			fmt.Println("\nUpdate installed. Restarting into the new version...")
 			if err := syscall.Exec(exe, os.Args, os.Environ()); err != nil {
@@ -85,36 +87,38 @@ func main() {
 	}
 }
 
-// runShell drops into an interactive bash login shell as a child process
-// (not syscall.Exec) so exiting it returns control to main and loops back to
-// the menu instead of ending the session.
+// runShell starts an interactive bash login shell as a child process, not
+// with syscall.Exec. Thus, when the shell exits, control goes back to main,
+// and the loop shows the menu again. The session does not end.
 func runShell() {
 	fmt.Println("\nYou are exiting to a bash shell. Type \"exit\" or press ctrl+d to return to the menu.")
 	cmd := exec.Command("/bin/bash", "-l")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	// A non-zero exit (e.g. a failed last command) isn't an error for us -
-	// return to the menu either way.
+	// An exit code that is not zero (for example, after a failed last
+	// command) is not an error here. Go back to the menu in both cases.
 	_ = cmd.Run()
 }
 
-// runK9s launches k9s as a child process (same pattern as runShell), with an
-// explicit --kubeconfig since k9s, unlike `k3s kubectl`, has no built-in
-// default pointing at /etc/rancher/k3s/k3s.yaml (and KUBECONFIG wouldn't
-// survive runPrivileged's sudo wrapping anyway).
+// runK9s starts k9s as a child process, like runShell. It gives an explicit
+// --kubeconfig, because k9s has no built-in default for
+// /etc/rancher/k3s/k3s.yaml, unlike `k3s kubectl`. KUBECONFIG also does not
+// get through the sudo wrapper of exec.RunPrivileged.
 //
-// -A (all namespaces) fixes k9s "showing up blank": its default namespace is
-// whatever the kubeconfig context points at (usually "default"), which
-// normally has nothing running - everything lives in
-// kube-system/kubevirt/rook-ceph/etc. ensureK9sViewsConfig pairs with it,
-// sorting the list by namespace instead of k9s's default order.
+// -A (all namespaces) fixes the "k9s is empty" problem. The default
+// namespace of k9s is the namespace of the kubeconfig context, usually
+// "default", which usually has nothing running. All workloads are in
+// kube-system, kubevirt, rook-ceph, and other namespaces.
+// ensureK9sViewsConfig works with -A and sorts the list by namespace, not in
+// the default order of k9s.
 func runK9s() {
 	ensureK9sViewsConfig()
 	fmt.Println("\nLaunching k9s. Press ctrl+c or type \":quit\" to return to the menu.")
-	// Built directly, not via runPrivileged/DefaultRunner: k9s needs a live
-	// *exec.Cmd for interactive TTY passthrough, which CommandRunner's
-	// fakeable, buffered-output shape doesn't support.
+	// Make the command directly, not through exec.RunPrivileged or
+	// DefaultRunner. k9s needs a live *exec.Cmd to pass the interactive TTY
+	// through, and the CommandRunner shape, which buffers output for fakes,
+	// does not support that.
 	name, args := execpkg.SudoArgs(true, "k9s", "--kubeconfig", "/etc/rancher/k3s/k3s.yaml", "-A")
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = os.Stdin
@@ -123,20 +127,22 @@ func runK9s() {
 	_ = cmd.Run()
 }
 
-// k9sViewsConfigPath is k9s's per-resource view/sort config file
-// ($XDG_CONFIG_HOME/k9s/views.yaml). runK9s launches k9s as root (via sudo,
-// which resets HOME), so this is root's config dir, not the admin user's.
+// k9sViewsConfigPath is the view and sort configuration file of k9s for each
+// resource ($XDG_CONFIG_HOME/k9s/views.yaml). runK9s starts k9s as root
+// through sudo, which resets HOME. Thus this is the configuration directory
+// of root, not of the admin user.
 const k9sViewsConfigPath = "/root/.config/k9s/views.yaml"
 
-// k9sViewsConfig sorts the pod view - what k9s lands on at launch - by
-// namespace. Schema: https://github.com/derailed/k9s/blob/master/internal/config/views.go.
+// k9sViewsConfig sorts the pod view, which k9s shows at launch, by
+// namespace. Schema:
+// https://github.com/derailed/k9s/blob/master/internal/config/views.go.
 const k9sViewsConfig = `views:
   v1/pods:
     sortColumn: NAMESPACE:asc
 `
 
-// ensureK9sViewsConfig writes k9sViewsConfig only the first time k9s
-// launches, so a later hand-customized views.yaml is never overwritten.
+// ensureK9sViewsConfig writes k9sViewsConfig only the first time that k9s
+// starts. Thus it never overwrites a views.yaml that a person changed later.
 func ensureK9sViewsConfig() {
 	if execpkg.RunPrivileged("/usr/bin/test", "-f", k9sViewsConfigPath).Run() == nil {
 		return

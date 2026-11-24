@@ -11,15 +11,16 @@ import (
 	"ruddervirt-setup/internal/tui/pipeline"
 )
 
-// PowerModel is the main menu's "power options" submenu's sub-model
-// (screenPowerOptions, screenPowerConfirm, screenPowerApply) - reached from
-// screenMenu's "power options" row (MenuOrder). Reboot goes through a
-// guarded type-"yes" confirm since it takes down every VM running on this
-// host, not just this session - Disconnect (the old bare "logout" menu
-// entry) skips straight to tea.Quit in app.go, same as before, since it
-// only ends this TUI session. No Shutdown option: powering off entirely has
-// no way back from inside this TUI, unlike a reboot - see internal/power's
-// doc comment.
+// PowerModel is the sub-model of the "power options" submenu of the main
+// menu (screenPowerOptions, screenPowerConfirm, screenPowerApply). The
+// "power options" row of screenMenu (MenuOrder) opens it.
+//
+// Reboot has a confirm step where the operator must type "yes", because it
+// stops each VM on this host, not only this session. Disconnect (the old
+// "logout" menu item) goes directly to tea.Quit in app.go, because it only
+// ends this TUI session. There is no Shutdown option. After a shutdown,
+// there is no way back from inside this TUI, which is different from a
+// reboot. See the doc comment of internal/power.
 type PowerModel struct {
 	Cursor       int
 	ConfirmInput textinput.Model
@@ -28,11 +29,11 @@ type PowerModel struct {
 	Pipeline pipeline.Model
 }
 
-// PowerOrder is screenPowerOptions' row order - the arrow-key equivalent of
-// MenuOrder, one level down.
+// PowerOrder is the row order of screenPowerOptions. It is like MenuOrder,
+// one level down, for the arrow keys.
 var PowerOrder = []string{"Reboot", "Disconnect"}
 
-// Up moves Cursor up by one, clamped at 0 - mirrors MenuModel.Up.
+// Up moves Cursor up by one. It stops at 0, like MenuModel.Up.
 func (m PowerModel) Up() PowerModel {
 	if m.Cursor > 0 {
 		m.Cursor--
@@ -40,8 +41,8 @@ func (m PowerModel) Up() PowerModel {
 	return m
 }
 
-// Down moves Cursor down by one, clamped at the last PowerOrder entry -
-// mirrors MenuModel.Down.
+// Down moves Cursor down by one. It stops at the last PowerOrder entry, like
+// MenuModel.Down.
 func (m PowerModel) Down() PowerModel {
 	if m.Cursor < len(PowerOrder)-1 {
 		m.Cursor++
@@ -49,10 +50,10 @@ func (m PowerModel) Down() PowerModel {
 	return m
 }
 
-// ClearConfirm blanks and blurs ConfirmInput and clears ConfirmError,
-// leaving Cursor/Pipeline untouched - app.go calls this when Esc cancels
-// screenPowerConfirm back to screenPowerOptions, same shape as
-// UpdateModel.ClearConfirm.
+// ClearConfirm empties ConfirmInput, removes its focus, and clears
+// ConfirmError. It does not change Cursor or Pipeline. app.go calls it when
+// Esc cancels screenPowerConfirm back to screenPowerOptions. It has the same
+// shape as UpdateModel.ClearConfirm.
 func (m PowerModel) ClearConfirm() PowerModel {
 	m.ConfirmInput.SetValue("")
 	m.ConfirmInput.Blur()
@@ -60,10 +61,9 @@ func (m PowerModel) ClearConfirm() PowerModel {
 	return m
 }
 
-// Reset clears every field back to its zero value - app.go calls this
-// landing on screenPowerOptions fresh (from the main menu) and from the
-// generic cross-group Esc handler that abandons any flow back to
-// screenMenu.
+// Reset sets each field back to its zero value. app.go calls it when
+// screenPowerOptions opens from the main menu. The general Esc handler,
+// which leaves any flow and goes back to screenMenu, also calls it.
 func (m PowerModel) Reset() PowerModel {
 	m = m.ClearConfirm()
 	m.Cursor = 0
@@ -71,8 +71,8 @@ func (m PowerModel) Reset() PowerModel {
 	return m
 }
 
-// ViewOptions renders screenPowerOptions - same numbered-list shape as
-// MenuModel.ViewHome's menu, one level down.
+// ViewOptions renders screenPowerOptions. It has the same numbered-list
+// shape as the menu of MenuModel.ViewHome, one level down.
 func (m PowerModel) ViewOptions() string {
 	s := "\n" + tui.TitleStyle.Render("Power Options") + "\n\n"
 	for i, item := range PowerOrder {
@@ -88,8 +88,8 @@ func (m PowerModel) ViewOptions() string {
 	return s
 }
 
-// ViewConfirm renders screenPowerConfirm - the reboot type-"yes" guard (see
-// struct doc).
+// ViewConfirm renders screenPowerConfirm, the step where the operator must
+// type "yes" to reboot (see the struct doc).
 func (m PowerModel) ViewConfirm() string {
 	s := "\n" + tui.TitleStyle.Render("Confirm reboot") + "\n\n"
 	s += "The host restarts. All VMs on this host stop immediately. The\n"
@@ -101,12 +101,12 @@ func (m PowerModel) ViewConfirm() string {
 	return s
 }
 
-// ViewApply renders screenPowerApply - the running reboot pipeline itself -
-// via pipeline.Model.View. Unlike every other pipeline-backed screen, a
-// successful run never returns here to report done: the command hands off
-// to systemd and this whole process (along with the SSH session driving it)
-// goes down with the host, so the done copy is aspirational, shown only in
-// the unlikely window before that happens.
+// ViewApply renders screenPowerApply, the running reboot pipeline, with
+// pipeline.Model.View. This is different from the other screens with a
+// pipeline. A successful run never comes back here to report done. The
+// command gives the reboot to systemd, and this process (with the SSH
+// session that runs it) stops with the host. Thus the done text shows only
+// in the short time before that happens, if at all.
 func (m PowerModel) ViewApply(visibleLines int) string {
 	return m.Pipeline.View(
 		"Rebooting...",

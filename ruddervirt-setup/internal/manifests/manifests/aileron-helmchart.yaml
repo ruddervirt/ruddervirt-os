@@ -1,15 +1,16 @@
-# Installs Aileron (github.com/ruddervirt/aileron) via k3s's built-in
-# helm-controller, which already runs as a core k3s subsystem - this
-# resource just points it at the published OCI chart. No helm binary is
-# ever invoked by ruddervirt-os itself; the controller's own Job
-# (rancher/klipper-helm) does the real install work inside the cluster.
-# __AILERON_VERSION__ is substituted at apply time with the selected
-# release tag stripped of its leading "v" (Helm chart versions must be
-# bare semver). __AILERON_UI_ENABLED__ is substituted with "true" or
-# "false" from the operator's system.aileron_ui_enabled setting - the
-# chart's own values.yaml defaults aileronUI.enabled to true but flags the
-# UI as UNAUTHENTICATED and able to create/delete VMs and open any
-# console, hence the setting.
+# This installs Aileron (github.com/ruddervirt/aileron) through the built-in
+# helm-controller of k3s, which always runs as part of k3s. This resource
+# only points it to the published OCI chart. ruddervirt-os never runs a helm
+# binary. The Job of the controller (rancher/klipper-helm) does the install
+# in the cluster.
+#
+# At apply time, the code replaces __AILERON_VERSION__ with the selected
+# release tag without the leading "v", because a Helm chart version must be
+# plain semver. It replaces __AILERON_UI_ENABLED__ with "true" or "false"
+# from the system.aileron_ui_enabled setting of the operator. The values.yaml
+# of the chart sets aileronUI.enabled to true by default. But the chart marks
+# the UI as unauthenticated (no login), and the UI can create and delete VMs
+# and open any console. That is the reason for the setting.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:

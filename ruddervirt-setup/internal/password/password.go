@@ -12,31 +12,31 @@ import (
 const (
 	adminUsername = "admin"
 	rootUsername  = "root"
-	// defaultAdminPasswordHash mirrors the password_hash baked into server.bu
-	// for admin; if unchanged, the operator hasn't set a new one. Images up to
-	// and including the one that added LockRootAccount also gave root this
-	// same hash, which is why locking root is a fix-up step and not just a
-	// server.bu change.
+	// defaultAdminPasswordHash is the password_hash for admin in server.bu.
+	// If the hash did not change, the operator did not set a new password.
+	// Older images, up to the image that added LockRootAccount, also gave
+	// root this hash. Thus a fix step locks root on those nodes, and a
+	// server.bu change alone is not sufficient.
 	defaultAdminPasswordHash = "$6$ruddervirt0$hVyBGZxUjDrV7kW.cEWoJxBLIWzCDxPDRjE3NgDEmeAMoNEpXoJa2fR6PGEKu5dnI78I22zK5z1cC.IEDOnAZ/"
 	shadowPath               = "/etc/shadow"
-	// credentialsBannerPath is the /etc/issue.d snippet (see server.bu) that
-	// prints the default admin/ruddervirt login at every console/SSH login
-	// prompt - stale once the password has actually been changed.
+	// credentialsBannerPath is the /etc/issue.d file (see server.bu) that
+	// shows the default admin/ruddervirt login at each console and SSH login
+	// prompt. After the password changes, the banner is wrong.
 	credentialsBannerPath = "/etc/issue.d/30_ruddervirt-credentials.issue"
-	// MinAdminPasswordLength is the minimum length enforced when the
-	// operator sets a new admin password (see the forced password-change
-	// flow in app.go).
+	// MinAdminPasswordLength is the minimum length of a new admin password
+	// that the operator sets (see the forced password-change flow in
+	// app.go).
 	MinAdminPasswordLength = 8
 )
 
-// parseShadowHash extracts the password-hash field (the 2nd colon-separated
-// field) from a single /etc/shadow line, e.g. as returned by
-// `grep '^admin:' /etc/shadow`.
+// parseShadowHash gets the password-hash field (the second field, separated
+// by colons) from one /etc/shadow line. An example is the output of `grep
+// '^admin:' /etc/shadow`.
 //
-// An empty hash field is a valid entry, not a parse failure: `passwd -d`
-// leaves one, and it means the account logs in with no password at all.
-// Callers have to tell that apart from "some hash we don't recognize", so it
-// comes back as "" rather than an error - see AdminPasswordUnset.
+// An empty hash field is a valid entry, not a parse failure. `passwd -d`
+// leaves one, and it means that the account logs in with no password.
+// Callers must tell it apart from an unknown hash, so the function returns
+// "" and not an error. See AdminPasswordUnset.
 func parseShadowHash(line string) (string, error) {
 	fields := strings.SplitN(strings.TrimSpace(line), ":", 3)
 	if len(fields) < 2 {
@@ -45,25 +45,26 @@ func parseShadowHash(line string) (string, error) {
 	return fields[1], nil
 }
 
-// AdminPasswordState describes how admin's shadow entry stands relative to
-// what the setup flow requires before it will hand over Settings.
+// AdminPasswordState describes the shadow entry of admin, compared with what
+// the setup flow requires before it opens Settings.
 type AdminPasswordState int
 
 const (
-	// AdminPasswordOK is a hash that is neither the well-known default nor
-	// empty - either a password the operator chose, or a deliberate lock
-	// ("!"/"*") on a node the operator reaches by SSH key instead. Nothing to
-	// force: there is no guessable password here. Note that a locked admin is
-	// only viable if keys were added by hand - server.bu provisions none - so
-	// AdminCanLogIn, not this state, is what guards against locking root on a
-	// node that would then have no way in at all.
+	// AdminPasswordOK is a hash that is not the public default and is not
+	// empty. It is a password that the operator selected, or a lock ("!" or
+	// "*") on a node that the operator connects to with an SSH key. The flow
+	// does not force a change, because there is no password to guess.
+	//
+	// A locked admin works only if a person added keys manually, because
+	// server.bu adds none. Thus AdminCanLogIn, not this state, prevents a
+	// root lock on a node that then has no way to log in.
 	AdminPasswordOK AdminPasswordState = iota
-	// AdminPasswordDefault is still server.bu's well-known default hash.
+	// AdminPasswordDefault is still the public default hash from server.bu.
 	AdminPasswordDefault
-	// AdminPasswordUnset is an empty hash field: login with no password
-	// whatsoever, which `passwd -d admin` leaves behind. It is strictly worse
-	// than the default password, so the flow forces a change here too - a
-	// plain "is it the default hash?" test would wave it through.
+	// AdminPasswordUnset is an empty hash field, which allows login with no
+	// password. `passwd -d admin` leaves it. It is worse than the default
+	// password, so the flow forces a change here too. A check for only the
+	// default hash does not find it.
 	AdminPasswordUnset
 )
 
@@ -71,7 +72,7 @@ const (
 // before continuing.
 func (s AdminPasswordState) NeedsChange() bool { return s != AdminPasswordOK }
 
-// shadowHash returns user's password-hash field from /etc/shadow.
+// shadowHash returns the password-hash field of user from /etc/shadow.
 func shadowHash(user string) (string, error) {
 	out, err := exec.RunPrivileged("/usr/bin/grep", "-m", "1", "^"+user+":", shadowPath).Output()
 	if err != nil {
@@ -80,15 +81,15 @@ func shadowHash(user string) (string, error) {
 	return parseShadowHash(string(out))
 }
 
-// isLockedHash reports whether hash is one no password can satisfy: "!" from
-// passwd -l, or "*" for an account never given a password, with or without a
-// hash left behind after it. An empty hash is emphatically not locked - it
-// means login with no password at all.
+// isLockedHash reports whether no password can match hash. This is "!" from
+// passwd -l, or "*" for an account that never had a password, with or
+// without a hash after it. An empty hash is not locked. It means login with
+// no password.
 func isLockedHash(hash string) bool {
 	return strings.HasPrefix(hash, "!") || strings.HasPrefix(hash, "*")
 }
 
-// CheckAdminPassword classifies the admin account's shadow hash.
+// CheckAdminPassword classifies the shadow hash of the admin account.
 func CheckAdminPassword() (AdminPasswordState, error) {
 	hash, err := shadowHash(adminUsername)
 	if err != nil {
@@ -103,8 +104,8 @@ func CheckAdminPassword() (AdminPasswordState, error) {
 	return AdminPasswordOK, nil
 }
 
-// SetAdminPassword sets the admin login password via chpasswd, which
-// (unlike passwd) accepts the new password on stdin, not an interactive tty.
+// SetAdminPassword sets the admin login password with chpasswd. chpasswd
+// reads the new password on stdin. passwd needs an interactive tty.
 func SetAdminPassword(newPassword string) error {
 	cmd := exec.RunPrivileged("/usr/sbin/chpasswd")
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("%s:%s\n", adminUsername, newPassword))
@@ -114,11 +115,11 @@ func SetAdminPassword(newPassword string) error {
 	return nil
 }
 
-// RootIsLocked reports whether root's shadow hash is one that no password
-// can ever satisfy: "!" (passwd -l), "*" (Fedora CoreOS's own default for an
-// account that was never given a password) or either with nothing after it.
-// Anything else - notably the default hash older images baked in for root -
-// means root can still be logged into directly.
+// RootIsLocked reports whether no password can match the shadow hash of
+// root. That is "!" (passwd -l), "*" (the Fedora CoreOS default for an
+// account that never had a password), or either with nothing after it. Any
+// other value means that a person can log in to root directly. An example is
+// the default hash that older images gave root.
 func RootIsLocked() (bool, error) {
 	hash, err := shadowHash(rootUsername)
 	if err != nil {
@@ -127,35 +128,35 @@ func RootIsLocked() (bool, error) {
 	return isLockedHash(hash), nil
 }
 
-// AdminCanLogIn reports whether admin still has some usable way in: a real
-// password hash (not the "!"/"*" of a locked account, nor the empty field
-// `passwd -d` leaves), or failing that at least one SSH authorized key.
+// AdminCanLogIn reports whether admin still has a way to log in. That is a
+// real password hash, or at least one SSH authorized key. A real hash is not
+// the "!" or "*" of a locked account, and not the empty field that `passwd
+// -d` leaves.
 //
-// This exists to keep LockRootAccount from removing the last route into a
-// node. server.bu provisions no SSH keys, so admin's password is normally
-// the only credential that exists; an operator who locks admin without
-// having added a key would, once root is locked too, be left with nothing
-// short of a bootloader/initramfs recovery. Any failure reading the key
-// files is reported as "cannot log in" - erring toward leaving root's
-// fallback alone rather than toward locking the operator out.
+// The function prevents LockRootAccount from removing the last way to log in
+// to a node. server.bu adds no SSH keys, so the admin password is usually
+// the only credential. If an operator locks admin with no key, and root is
+// also locked, only a bootloader or initramfs recovery can get access. A
+// failure to read the key files counts as "cannot log in". It is better to
+// leave the root fallback than to lock the operator out.
 func AdminCanLogIn() (bool, error) {
 	hash, err := shadowHash(adminUsername)
 	if err != nil {
 		return false, err
 	}
-	// Any hash that isn't a lock and isn't empty is a password someone can
-	// actually use - including, at this point, the well-known default.
+	// A hash that is not a lock and is not empty is a password that a person
+	// can use. At this point, this includes the public default.
 	if hash != "" && !isLockedHash(hash) {
 		return true, nil
 	}
 	return adminHasAuthorizedKey(), nil
 }
 
-// adminHasAuthorizedKey reports whether admin has at least one non-blank,
-// non-comment line in either the standard authorized_keys file or Fedora
-// CoreOS's authorized_keys.d fragment directory. grep exits non-zero both
-// for "no match" and for a genuine read failure; both mean "assume no key"
-// here, which is the cautious answer for AdminCanLogIn's purpose.
+// adminHasAuthorizedKey reports whether admin has at least one line that is
+// not empty and not a comment. It looks in the standard authorized_keys file
+// and in the Fedora CoreOS authorized_keys.d directory. grep exits with a
+// code that is not zero for "no match" and for a read failure. Both mean "no
+// key" here, which is the safe answer for AdminCanLogIn.
 func adminHasAuthorizedKey() bool {
 	home := adminHomeDir()
 	err := exec.RunPrivileged("/usr/bin/grep", "-r", "-s", "-q", "-E", `^[^#[:space:]]`,
@@ -163,8 +164,9 @@ func adminHasAuthorizedKey() bool {
 	return err == nil
 }
 
-// adminHomeDir reads admin's home from passwd rather than assuming Fedora
-// CoreOS's /var/home/admin, falling back to that default if getent fails.
+// adminHomeDir reads the home directory of admin from passwd. It does not
+// expect the Fedora CoreOS path /var/home/admin, but uses that path if
+// getent fails.
 func adminHomeDir() string {
 	const fallback = "/var/home/" + adminUsername
 	out, err := exec.RunPrivileged("/usr/bin/getent", "passwd", adminUsername).Output()
@@ -178,14 +180,15 @@ func adminHomeDir() string {
 	return fields[5]
 }
 
-// LockRootAccount prefixes root's shadow hash with "!" so no password
-// authenticates as root - console, serial and su alike. admin keeps full
-// root access through sudo, which authenticates the invoking user and never
-// consults root's shadow entry, so this costs nothing operationally.
+// LockRootAccount puts "!" before the shadow hash of root, so no password
+// can log in as root on the console, the serial line, or su. admin keeps
+// full root access through sudo. sudo authenticates the user who runs it and
+// never reads the shadow entry of root, so the lock does not affect
+// operations.
 //
-// Idempotent: passwd -l leaves an already-locked hash alone rather than
-// stacking a second "!", so re-running it on a node provisioned by a
-// current image (where root has no password to begin with) is a no-op.
+// It is idempotent (safe to run twice). passwd -l does not add a second "!"
+// to a locked hash. On a node from a current image, root has no password, so
+// the call does nothing.
 func LockRootAccount() error {
 	if out, err := exec.RunPrivileged("/usr/bin/passwd", "-l", rootUsername).CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
@@ -193,9 +196,9 @@ func LockRootAccount() error {
 	return nil
 }
 
-// RemoveCredentialsBanner deletes credentialsBannerPath. -f makes this a
-// no-op (not an error) if it's already gone, e.g. from a previous configure
-// run.
+// RemoveCredentialsBanner deletes credentialsBannerPath. With -f, a file
+// that is already gone is not an error, for example after an earlier
+// configure run.
 func RemoveCredentialsBanner() error {
 	if out, err := exec.RunPrivileged("/usr/bin/rm", "-f", credentialsBannerPath).CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)

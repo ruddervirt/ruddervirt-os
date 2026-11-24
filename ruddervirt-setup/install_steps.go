@@ -65,17 +65,17 @@ WantedBy=multi-user.target
 `
 
 // downloadAndUntar downloads a .tar.gz from url and extracts only the
-// etcdctl binary into destDir
+// etcdctl binary into destDir.
 func downloadAndUntar(url, destDir string) error {
 	if err := os.MkdirAll(destDir, 0755); err != nil {
-		// /opt is a symlink on FCOS; MkdirAll chokes on it, so read where it
-		// points and create the real path directly.
+		// /opt is a symlink on Fedora CoreOS, and MkdirAll fails on it. Thus
+		// read the target of the link and create the real path directly.
 		parent := filepath.Dir(destDir)
 		link, readErr := os.Readlink(parent)
 		if readErr != nil {
 			return err
 		}
-		// link may be relative (e.g. "var/opt") - make it absolute
+		// link can be relative (for example "var/opt"). Make it absolute.
 		if !filepath.IsAbs(link) {
 			link = filepath.Join("/", link)
 		}
@@ -132,14 +132,15 @@ func downloadAndUntar(url, destDir string) error {
 	return nil
 }
 
-// installPackageNames is the list of rpm-ostree layered packages required
-// on top of the base FCOS image - checked by both "Installing packages"
-// and its plan preview, so the two can never drift.
+// installPackageNames lists the rpm-ostree layered packages that are
+// necessary on top of the base Fedora CoreOS image. The "Installing
+// packages" step and its plan preview both use this list, so the two always
+// agree.
 var installPackageNames = []string{"btop", "mdadm", "iperf3", "k3s-selinux", "lvm2"}
 
-// missingPackages returns which of installPackageNames (plus, if k9s isn't
-// already on PATH and its rpm was staged at /var/tmp/k9s.rpm) still need
-// installing.
+// missingPackages returns the packages of installPackageNames that are not
+// installed yet. It also includes k9s if k9s is not on PATH and its rpm is
+// at /var/tmp/k9s.rpm.
 func missingPackages() []string {
 	var missing []string
 	for _, p := range installPackageNames {
@@ -180,9 +181,10 @@ func planInstallEtcdctl(cfg config.Config) string {
 
 var installSteps = []installsteps.Step{
 	{
-		// Applies settings that need calling out to another system
-		// component (nmcli, Zincati) - not settings later steps already
-		// apply just by reading cfg directly (k3s version, pod/service CIDR, etc).
+		// This applies the settings that need another system component
+		// (nmcli, Zincati). It does not apply the settings that later steps
+		// apply by reading cfg directly (the k3s version, the pod and
+		// service CIDR, and others).
 		Label: "Applying settings",
 		Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
 			const label = "Applying settings"
@@ -235,19 +237,20 @@ var installSteps = []installsteps.Step{
 				"https://github.com/etcd-io/etcd/releases/download/%s/etcd-%s-linux-amd64.tar.gz",
 				etcdVersion, etcdVersion,
 			)
-			// download to /tmp first, then move to /opt/bin to avoid permission issues
+			// Download to /tmp first, then move to /opt/bin, to prevent
+			// permission problems.
 			if err := downloadAndUntar(url, "/tmp"); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: err}
 				return
 			}
 
-			// use sudo to create /var/opt/bin
+			// Use sudo to create /var/opt/bin.
 			if out, err := execpkg.RunPrivileged("/usr/bin/mkdir", "-p", "/var/opt/bin").CombinedOutput(); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: execpkg.WrapCmdErr(out, err)}
 				return
 			}
 
-			// move binary into place with sudo
+			// Move the binary into place with sudo.
 			if out, err := execpkg.RunPrivileged("/usr/bin/mv", "/tmp/etcdctl", "/opt/bin/etcdctl").CombinedOutput(); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: execpkg.WrapCmdErr(out, err)}
 				return
@@ -280,13 +283,14 @@ var installSteps = []installsteps.Step{
 			const unitPath = "/etc/systemd/system/k3s.service"
 			ch <- stepOutputMsg(fmt.Sprintf("Writing %s...", unitPath))
 
-			// write to tmp first to avoid permission issues
+			// Write to a temporary file first, to prevent permission
+			// problems.
 			if err := os.WriteFile("/tmp/k3s.service", []byte(k3sUnitContent), 0644); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: err}
 				return
 			}
 
-			// move to /usr/bin with sudo
+			// Move to /usr/bin with sudo.
 			if out, err := execpkg.RunPrivileged("/usr/bin/mv", "/tmp/k3s.service", unitPath).CombinedOutput(); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: execpkg.WrapCmdErr(out, err)}
 				return
@@ -300,11 +304,13 @@ var installSteps = []installsteps.Step{
 			ch <- stepDoneMsg{Label: label, Err: err}
 		},
 	},
-	// Delivered here, not via server.bu: Ignition runs once at install, so
-	// nodes that predate boot recovery would never receive it. Idempotent -
-	// every run re-syncs script/unit/kubelet-config/watchdog onto the node.
-	// Runs before "Enabling and starting k3s" below, so the k3s restart that
-	// step performs on a re-run picks up the new kubelet.config immediately.
+	// These files come from this step, not from server.bu. Ignition runs one
+	// time at install, so nodes that are older than the boot recovery have
+	// no other way to get them. The step is idempotent. Each run writes the
+	// script, the units, the kubelet configuration, and the watchdog files
+	// to the node again. It runs before "Enabling and starting k3s" below,
+	// so the k3s restart of that step on a new run uses the new
+	// kubelet.config immediately.
 	{
 		Label: "Writing boot-recover assets",
 		Run: func(cfg config.Config, ch chan<- installsteps.StepMsg) {
@@ -338,9 +344,10 @@ var installSteps = []installsteps.Step{
 				return
 			}
 
-			// The timer sweeps corpses from k3s/containerd restarts that happen
-			// outside the boot oneshot's window (it exits once CNI converges),
-			// e.g. a setup re-run restarting k3s minutes after boot.
+			// The timer removes corpses (dead pods) after k3s or containerd
+			// restarts that happen outside the time of the boot unit, which
+			// exits after the CNI is ready. An example is a new setup run
+			// that restarts k3s some minutes after boot.
 			ch <- stepOutputMsg("Enabling ruddervirt-boot-recover.timer...")
 			if out, err := execpkg.RunPrivileged("/usr/bin/systemctl", "enable", "ruddervirt-boot-recover.timer").CombinedOutput(); err != nil {
 				ch <- stepDoneMsg{Label: label, Err: execpkg.WrapCmdErr(out, err)}
@@ -361,9 +368,10 @@ var installSteps = []installsteps.Step{
 				ch <- stepDoneMsg{Label: label, Err: err}
 				return
 			}
-			// Re-running install/update should apply a changed binary or
-			// config, not just no-op like `enable --now` would on an
-			// already-running service - restart if active, start otherwise.
+			// A new run of install or update must apply a changed binary or
+			// configuration. `enable --now` does nothing on a service that
+			// is already running. Thus restart the service if it is active,
+			// and start it if not.
 			verb := "start"
 			if execpkg.RunPrivileged("/usr/bin/systemctl", "is-active", "--quiet", "k3s.service").Run() == nil {
 				verb = "restart"
@@ -392,12 +400,13 @@ var installSteps = []installsteps.Step{
 	},
 }
 
-// waitForServicesReadyStep is the last install step - earlier steps only
-// wait for their piece to be *applied* (e.g. aileron's helm-install Job
-// reaching Completed just means resources were created, not that pods rolled
-// out), so without this "Install complete" could land while the home
-// screen's Services summary still showed rows as "not ready". Blocks until
-// every row (via status.go's fetchServiceStatuses) is ready.
+// waitForServicesReadyStep is the last install step. The earlier steps only
+// wait until their part is applied. For example, a Completed helm-install
+// Job for aileron only means that the resources exist, not that the pods are
+// rolled out. Without this step, "Install complete" can show while the
+// Services summary of the home screen still shows rows as "not ready". The
+// step blocks until each row (from fetchServiceStatuses in status_bridge.go)
+// is ready.
 func waitForServicesReadyStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Waiting for all services to become ready"
 	ch <- stepOutputMsg(label + " (this can take a while)...")
@@ -420,10 +429,11 @@ func waitForServicesReadyStep(cfg config.Config, ch chan<- installsteps.StepMsg)
 	}
 }
 
-// allServicesReady reports whether every row fetchServiceStatuses returned
-// is in its healthy terminal state - "running" for k3s, "ready" for
-// everything else. An empty result (config not yet saved, or no usable sudo
-// ticket) is never ready: there's nothing to confirm yet.
+// allServicesReady reports whether each row that fetchServiceStatuses
+// returned is in its healthy end state: "running" for k3s, and "ready" for
+// all others. An empty result (the configuration is not saved yet, or there
+// is no usable sudo ticket) is never ready, because there is nothing to
+// confirm yet.
 func allServicesReady(statuses []status.ServiceStatus) bool {
 	if len(statuses) == 0 {
 		return false
@@ -436,8 +446,8 @@ func allServicesReady(statuses []status.ServiceStatus) bool {
 	return true
 }
 
-// notReadySummary formats whichever rows weren't ready when
-// waitForServicesReadyStep gave up, for its timeout error message.
+// notReadySummary formats the rows that were not ready when
+// waitForServicesReadyStep stopped, for its timeout error message.
 func notReadySummary(statuses []status.ServiceStatus) string {
 	var notReady []string
 	for _, st := range statuses {
@@ -448,9 +458,9 @@ func notReadySummary(statuses []status.ServiceStatus) string {
 	return strings.Join(notReady, ", ")
 }
 
-// computeInstallPlanCmd previews installSteps against cfg without changing
-// system state - runs as its own goroutine (tea.Cmd), same pattern as
-// checkForUpdateCmd, so a slow check can't block the UI thread.
+// computeInstallPlanCmd shows a preview of installSteps for cfg and does not
+// change the system state. It runs on its own goroutine (tea.Cmd), like
+// checkForUpdateCmd, so a slow check cannot block the UI thread.
 func computeInstallPlanCmd(cfg config.Config) tea.Cmd {
 	return func() tea.Msg {
 		return installPlanMsg{lines: installsteps.ComputePlanLines(installSteps, cfg)}

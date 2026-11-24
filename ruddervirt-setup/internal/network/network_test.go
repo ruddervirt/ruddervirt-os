@@ -9,10 +9,11 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// TestResolveNetworkForInstall covers branches that don't touch the real
-// OS - InterfaceName pre-set skips DetectDefaultInterface, keeping these
-// cases hermetic. The auto-detect (InterfaceName=="") branch depends on
-// /proc/net/route and isn't covered here.
+// TestResolveNetworkForInstall tests the branches that do not use the real
+// OS. Each case sets InterfaceName, so DetectDefaultInterface does not run
+// and the tests are hermetic (independent of the host). The auto-detect
+// branch (InterfaceName == "") reads /proc/net/route, and these tests do not
+// cover it.
 func TestResolveNetworkForInstall(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -116,8 +117,9 @@ func TestApplyNetworkConfig(t *testing.T) {
 		if !foundMod || !foundUp {
 			t.Errorf("expected both a con-mod and con-up call, calls = %v", r.Calls)
 		}
-		// No profile should be added since device show already returned one.
-		// HasField (exact token match) avoids "ipv4.addresses" false-matching.
+		// The code must not add a profile, because device show already
+		// returned one. HasField matches exact tokens, so "ipv4.addresses"
+		// does not match "add".
 		for _, c := range r.Calls {
 			if exectest.HasField(c, "add") {
 				t.Errorf("expected no con-add call when a profile already exists, calls = %v", r.Calls)

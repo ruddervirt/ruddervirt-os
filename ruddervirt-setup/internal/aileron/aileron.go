@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package aileron holds Aileron-specific install/status logic. It has no
-// access to package main, so ApplyAileron takes ch/wrap/write as explicit
-// parameters and StabilizerChartPresent reaches for internal/status
-// directly - see package main's aileron_bridge.go for the Config-narrowing
-// adapters matching the installStep{run, plan} shape.
+// Package aileron holds the install and status logic for Aileron. It cannot
+// use package main. Thus ApplyAileron takes ch, wrap, and write as
+// parameters, and StabilizerChartPresent calls internal/status directly.
+// aileron_bridge.go in package main has the adapters that narrow Config to
+// the installStep{run, plan} shape.
 package aileron
 
 import (
@@ -22,15 +22,15 @@ import (
 	"ruddervirt-setup/internal/versions"
 )
 
-// aileronUINodePort is the NodePort aileronUI.service.nodePort defaults to
-// in ghcr.io/ruddervirt/charts/aileron's values.yaml; ruddervirt-setup
-// exposes no override for it, so it's safe to hardcode. Matches
-// AILERON_UI_PORT in the Makefile, used the same way for `make boot`.
+// aileronUINodePort is the default value of aileronUI.service.nodePort in
+// values.yaml of ghcr.io/ruddervirt/charts/aileron. ruddervirt-setup does
+// not let the operator change it, so a fixed value is safe here. It is the
+// same value as AILERON_UI_PORT in the Makefile, which `make boot` uses.
 const aileronUINodePort = "30806"
 
-// AileronUIURL returns the URL to reach the Aileron UI at, for the home
-// screen's display - empty if the UI is disabled or this node's address
-// can't currently be resolved.
+// AileronUIURL returns the URL of the Aileron UI for the home screen. It
+// returns an empty string if the UI is off or if the address of this node is
+// not available now.
 func AileronUIURL(uiEnabled bool, netCfg network.NetworkConfig) string {
 	if !uiEnabled {
 		return ""
@@ -42,10 +42,10 @@ func AileronUIURL(uiEnabled bool, netCfg network.NetworkConfig) string {
 	return fmt.Sprintf("http://%s:%s", ip, aileronUINodePort)
 }
 
-// FetchAileronVersions lists ruddervirt/aileron release tags from GitHub,
-// newest first, for the Settings screen's version picker - using the plain
-// vMAJOR.MINOR.PATCH comparator (versions.CompareSemver) since Aileron's
-// tags don't carry a k3s-style +BUILD suffix.
+// FetchAileronVersions lists the release tags of ruddervirt/aileron from
+// GitHub, newest first, for the version picker in Settings. It uses the
+// strict vMAJOR.MINOR.PATCH comparison (versions.CompareSemver), because the
+// Aileron tags have no +BUILD suffix like the k3s tags.
 func FetchAileronVersions() ([]string, error) {
 	releases, err := versions.FetchGitHubReleases("ruddervirt/aileron", "aileron releases")
 	if err != nil {
@@ -74,13 +74,14 @@ func FetchAileronVersions() ([]string, error) {
 	return tags, nil
 }
 
-// ApplyAileron renders manifests/aileron-helmchart.yaml's
-// __AILERON_VERSION__ placeholder (the release tag stripped of its leading
-// "v", since Helm chart versions must be bare semver) and applies the
-// resulting HelmChart object, then waits for the controller's
-// asynchronously-created install Job to appear and complete. k3s's
-// always-on helm-controller does the actual chart install as a Job inside
-// the cluster; no helm binary is ever invoked here.
+// ApplyAileron puts the version into the __AILERON_VERSION__ placeholder of
+// manifests/aileron-helmchart.yaml and applies the HelmChart object that
+// results. The version is the release tag without the leading "v", because a
+// Helm chart version must be plain semver. Then ApplyAileron waits until the
+// install Job of the controller exists and completes.
+//
+// The k3s helm-controller, which always runs, installs the chart as a Job in
+// the cluster. This code never runs a helm binary.
 func ApplyAileron(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, version string, uiEnabled bool) error {
 	const jobNamespace = "kube-system"
 	const jobName = "job/helm-install-aileron"
@@ -94,21 +95,22 @@ func ApplyAileron(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write 
 		return err
 	}
 
-	// The controller creates the install Job asynchronously - wait for it
-	// to exist, then for it to finish.
+	// The controller creates the install Job asynchronously. Wait until the
+	// Job exists, then wait until it finishes.
 	return k3s.WaitForHelmInstallJob(ch, wrap, kubectlBin, jobNamespace, jobName, "aileron")
 }
 
-// stabilizerHelmChartName is the HelmChart object name that signals Aileron
-// is owned by a different chart than the one ruddervirt-setup applies
-// itself (manifests/aileron-helmchart.yaml's HelmChart is named "aileron").
+// stabilizerHelmChartName is the name of a HelmChart object. If this object
+// exists, a different chart owns Aileron, not the chart that
+// ruddervirt-setup applies. The HelmChart in
+// manifests/aileron-helmchart.yaml has the name "aileron".
 const stabilizerHelmChartName = "stabilizer"
 
-// StabilizerChartPresent reports whether a HelmChart object named
-// stabilizerHelmChartName exists anywhere on the cluster, via a bounded,
-// non-interactive kubectl call (never risk a password prompt fighting
-// bubbletea's raw-terminal mode). `kubectl get --field-selector` exits 0
-// even when nothing matches, so this checks whether anything was returned.
+// StabilizerChartPresent reports whether a HelmChart object with the name
+// stabilizerHelmChartName exists in the cluster. It uses a non-interactive
+// kubectl call with a time limit, because a password prompt conflicts with
+// the raw terminal mode of bubbletea. `kubectl get --field-selector` exits
+// with 0 also when nothing matches, so the function looks at the output.
 func StabilizerChartPresent() bool {
 	if !status.HaveNonInteractiveSudo() {
 		return false

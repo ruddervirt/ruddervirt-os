@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
 #
-# tag.sh — bump the latest semver tag and push it.
+# tag.sh: increase the latest semver tag and push it.
 #
 # Usage:
 #   hack/tag.sh --patch                 # v0.0.16 -> v0.0.17
 #   hack/tag.sh --minor                 # v0.0.16 -> v0.1.0
 #   hack/tag.sh --major                 # v0.0.16 -> v1.0.0
 #   hack/tag.sh --patch --notes foodev  # v0.0.16 -> v0.0.17-foodev
-#   hack/tag.sh --patch --dry-run       # show what would happen, don't tag/push
+#   hack/tag.sh --patch --dry-run       # show the result, do not tag or push
 #
 set -euo pipefail
 
@@ -38,18 +38,21 @@ if [[ -z "$bump" ]]; then
   exit 1
 fi
 
-# Refuse to tag a dirty working tree — the tag should point at a clean commit.
+# Do not tag a working tree with changes. The tag must point to a clean
+# commit.
 if [[ -n "$(git status --porcelain)" ]]; then
-  echo "error: working tree is dirty; commit or stash changes before tagging" >&2
+  echo "error: the working tree has changes. Commit or stash them before you tag." >&2
   git status --short >&2
   exit 1
 fi
 
-# Fetch all tags from the remote so we bump from the true latest.
+# Fetch all tags from the remote, so the script starts from the real latest
+# tag.
 echo "Fetching tags..." >&2
 git fetch --tags --quiet
 
-# Latest tag by semver order, stripping any -notes suffix to get the base version.
+# The latest tag in semver order, without a -notes suffix, gives the base
+# version.
 latest="$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
 if [[ -z "$latest" ]]; then
   echo "error: no existing vX.Y.Z tags found" >&2
@@ -77,7 +80,7 @@ echo "Latest tag: ${latest}"
 echo "New tag:    ${new}"
 
 if $dry_run; then
-  echo "(dry run — not tagging or pushing)"
+  echo "(dry run: no tag and no push)"
   exit 0
 fi
 

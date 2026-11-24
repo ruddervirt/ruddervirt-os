@@ -11,26 +11,26 @@ import (
 	"ruddervirt-setup/internal/tui"
 )
 
-// MenuModel is the main menu / result screen sub-model (screenMenu,
-// screenResult) - the app's home screen, plus a single-line pass-through
-// "result" screen for any resolved menu label app.go doesn't route
-// elsewhere (dead in practice - every menuOptions label is handled
-// explicitly - but kept as a fallback).
+// MenuModel is the sub-model of the main menu and the result screen
+// (screenMenu, screenResult). The main menu is the home screen. The result
+// screen is a one-line screen for a menu label that app.go does not send to
+// another screen. In practice it is not used, because app.go handles each
+// menuOptions label. It stays as a fallback.
 type MenuModel struct {
-	// Input is what the operator has typed so far - a number ("1") or word
-	// ("configure") - an alternative to Cursor. Enter submits Input if it's
-	// non-empty, otherwise MenuOrder[Cursor].
+	// Input is what the operator typed so far: a number ("1") or a word
+	// ("configure"). It is an alternative to Cursor. If Input is not empty,
+	// Enter submits it. If not, Enter submits MenuOrder[Cursor].
 	Input  string
 	Result string
-	// ResultSource is unused (only ever assigned "" by the generic Esc reset
-	// in app.go) - dead but harmless, not worth a behavior-risking cleanup.
+	// ResultSource is not used. Only Reset sets it, to "". It does no harm,
+	// and a removal is not worth the risk.
 	ResultSource string
-	// Cursor is the ↑/↓ arrow-key selection into MenuOrder.
+	// Cursor is the selection in MenuOrder that the ↑ and ↓ keys move.
 	Cursor int
 }
 
-// MenuOptions maps every accepted typed input (numbers and words) to its
-// canonical label - moved here verbatim from view.go.
+// MenuOptions maps each accepted input (numbers and words) to its canonical
+// label.
 var MenuOptions = map[string]string{
 	"1": "configure",
 	"2": "k9s",
@@ -39,20 +39,18 @@ var MenuOptions = map[string]string{
 	"5": "power options",
 }
 
-// MenuOrder is MenuOptions in display/selection order - the arrow-key
-// alternative to typing a number needs an ordered list, which a map can't
-// give it.
+// MenuOrder is MenuOptions in display order. The arrow keys need an ordered
+// list, and a map does not have an order.
 var MenuOrder = []string{"configure", "k9s", "shell", "update", "power options"}
 
-// ResolveInput normalizes input (case/whitespace) and resolves it to a
-// canonical menuOptions label, accepting either the number or the word
-// itself.
+// ResolveInput normalizes input (case and whitespace) and changes it to a
+// canonical menuOptions label. It accepts the number or the word.
 func ResolveInput(input string) (string, bool) {
 	input = strings.ToLower(strings.TrimSpace(input))
 	if input == "install" {
-		// Historical alias: applying settings now lives inside "configure"'s
-		// Apply row. "update" is NOT aliased - it's its own real menu item
-		// (self-updating from the latest GitHub release).
+		// Old alias: the apply action is now the Apply row of "configure".
+		// "update" is not an alias. It is a real menu item, which updates
+		// the tool from the latest GitHub release.
 		input = "configure"
 	}
 	if label, ok := MenuOptions[input]; ok {
@@ -66,7 +64,7 @@ func ResolveInput(input string) (string, bool) {
 	return "", false
 }
 
-// Up moves Cursor up by one, clamped at 0.
+// Up moves Cursor up by one. It stops at 0.
 func (m MenuModel) Up() MenuModel {
 	if m.Cursor > 0 {
 		m.Cursor--
@@ -74,7 +72,7 @@ func (m MenuModel) Up() MenuModel {
 	return m
 }
 
-// Down moves Cursor down by one, clamped at the last MenuOrder entry.
+// Down moves Cursor down by one. It stops at the last MenuOrder entry.
 func (m MenuModel) Down() MenuModel {
 	if m.Cursor < len(MenuOrder)-1 {
 		m.Cursor++
@@ -82,10 +80,11 @@ func (m MenuModel) Down() MenuModel {
 	return m
 }
 
-// Reset clears Input/Result/ResultSource to their zero values - called by
-// app.go's generic cross-group Esc handler when abandoning a flow back to
-// screenMenu. Cursor deliberately survives - no reason to lose the
-// operator's arrow-key position because some other screen was cancelled.
+// Reset sets Input, Result, and ResultSource to their zero values. The
+// general Esc handler in app.go calls it when it leaves a flow and goes back
+// to screenMenu. Cursor does not change, on purpose. There is no reason to
+// lose the arrow-key position of the operator when another screen is
+// cancelled.
 func (m MenuModel) Reset() MenuModel {
 	m.Input = ""
 	m.Result = ""
@@ -93,7 +92,7 @@ func (m MenuModel) Reset() MenuModel {
 	return m
 }
 
-// Backspace deletes the last typed rune from Input, if any.
+// Backspace deletes the last typed rune from Input, if there is one.
 func (m MenuModel) Backspace() MenuModel {
 	if len(m.Input) > 0 {
 		m.Input = m.Input[:len(m.Input)-1]
@@ -101,45 +100,46 @@ func (m MenuModel) Backspace() MenuModel {
 	return m
 }
 
-// TypeRune appends s (a tea.KeyMsg.String() for a KeyRunes press) to Input.
+// TypeRune adds s (the tea.KeyMsg.String() of a KeyRunes press) to Input.
 func (m MenuModel) TypeRune(s string) MenuModel {
 	m.Input += s
 	return m
 }
 
-// HomeParams bundles the cross-group cache/derived state the home screen
-// (screenMenu's default View) needs to render - service status, host
-// stats, and the "Aileron UI" link - all populated by other screens'/Init's
-// background fetches, so it stays on the root Model rather than being
-// duplicated into MenuModel. View takes it as an explicit parameter since
-// MenuModel can't reach package-level globals or package main's
-// aileronUIURL bridge function.
+// HomeParams holds the cached and derived state from other groups that the
+// home screen (the default View of screenMenu) needs: the service status,
+// the host stats, and the "Aileron UI" link. Background fetches from other
+// screens and from Init fill these values. Thus they stay on the root Model
+// and are not copied into MenuModel. View takes them as a parameter, because
+// MenuModel cannot use package-level globals or the aileronUIURL function of
+// package main.
 type HomeParams struct {
 	TermWidth          int
 	StabilizerDetected bool
-	// AileronUIURL is "" if config isn't saved yet, or Aileron has no URL to
-	// show - computed by package main's aileronUIURL, which this package
-	// can't call (domain packages never depend on package main).
+	// AileronUIURL is "" if the configuration is not saved yet, or if
+	// Aileron has no URL to show. aileronUIURL in package main calculates
+	// it. This package cannot call that function, because domain packages
+	// never depend on package main.
 	AileronUIURL string
-	// ClusterJoinTarget is the cluster this node joined (k3s's `server:`
-	// key), or "" on a node that bootstrapped its own - see package main's
-	// cachedClusterJoinTarget. Worth a line of its own on the home screen:
-	// it's the one piece of this node's identity an operator can't infer
-	// from the Services summary, and it silently changes what "configure ->
-	// Apply" will do (see k3s_bridge.go's skipWhenJoining).
+	// ClusterJoinTarget is the cluster that this node joined (the `server:`
+	// key of k3s). It is "" on a node that started its own cluster. See
+	// cachedClusterJoinTarget in package main.
+	//
+	// It gets its own line on the home screen. The operator cannot see it in
+	// the Services summary, and it changes what "configure -> Apply" does
+	// (see skipWhenJoining in k3s_bridge.go).
 	ClusterJoinTarget string
 	ServiceStatuses   []status.ServiceStatus
 	HostStats         status.HostStats
 	StatusUpdatedAt   time.Time
-	// UpdateAvailable marks the "update" row with an ↑ (see
-	// screens.AnyUpdateAvailable) - computed from the same caches
-	// screenUpdateVersions itself renders from, so this flag matches
-	// whatever that screen would show.
+	// UpdateAvailable puts a ↑ on the "update" row (see
+	// screens.AnyUpdateAvailable). It comes from the same caches that
+	// screenUpdateVersions renders from. Thus this flag agrees with that
+	// screen.
 	UpdateAvailable bool
 }
 
-// ViewHome renders screenMenu's default (home) view - moved verbatim from
-// view.go's own default: case.
+// ViewHome renders the default (home) view of screenMenu.
 func (m MenuModel) ViewHome(p HomeParams) string {
 	s := "\n" + tui.BigTitle(p.TermWidth) + "\n\n"
 	if p.StabilizerDetected {
@@ -152,16 +152,16 @@ func (m MenuModel) ViewHome(p HomeParams) string {
 		s += fmt.Sprintf("Aileron UI:  %s\n\n", tui.LinkStyle.Render(p.AileronUIURL))
 	}
 	s += tui.RenderHomeStatus(p.ServiceStatuses, p.HostStats, p.StatusUpdatedAt, p.TermWidth)
-	// The ↑/↓ cursor only shows while Input's empty - once typing starts,
-	// Enter submits Input instead (app.go's screenMenu case), so a
-	// highlighted cursor row would be misleading.
+	// The ↑/↓ cursor shows only while Input is empty. After the operator
+	// starts to type, Enter submits Input (the screenMenu case in app.go),
+	// so a highlighted cursor row is wrong.
 	showCursor := m.Input == ""
 	for i, item := range MenuOrder {
 		cursor := "  "
-		// display bakes the ↑ prefix in before styling, same "style only
-		// after the plain text is final" rule as updateRowIconPrefix
-		// (internal/tui/screens/update.go), so it survives either branch
-		// below untouched by the other.
+		// display adds the ↑ prefix before the style. This is the same rule
+		// as in updateRowIconPrefix (internal/tui/screens/update.go): add
+		// the style only after the plain text is final. Thus the prefix
+		// stays correct in both branches below.
 		display := item
 		if item == "update" && p.UpdateAvailable {
 			display = "↑ " + item
@@ -180,7 +180,7 @@ func (m MenuModel) ViewHome(p HomeParams) string {
 	return s
 }
 
-// ViewResult renders screenResult - moved verbatim from view.go's own case.
+// ViewResult renders screenResult.
 func (m MenuModel) ViewResult() string {
 	return fmt.Sprintf("\n%s\n\n%s\n", m.Result, tui.HelpStyle.Render("Press Esc to go back, Ctrl+C to quit."))
 }

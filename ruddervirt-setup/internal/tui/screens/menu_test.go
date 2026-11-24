@@ -112,10 +112,10 @@ func TestMenuModelViewResultShowsResult(t *testing.T) {
 	}
 }
 
-// TestMenuModelViewHomeShowsClusterJoinTarget: a joined node looks identical
-// to a standalone one in the Services summary, so the home screen has to say
-// so outright - it's also what makes "configure -> Apply" skip the
-// cluster-wide steps (see k3s_bridge.go's skipWhenJoining).
+// TestMenuModelViewHomeShowsClusterJoinTarget: in the Services summary, a
+// node that joined looks the same as a standalone node. Thus the home screen
+// must say it. It also makes "configure -> Apply" skip the cluster-wide
+// steps (see skipWhenJoining in k3s_bridge.go).
 func TestMenuModelViewHomeShowsClusterJoinTarget(t *testing.T) {
 	m := MenuModel{}
 	out := m.ViewHome(HomeParams{TermWidth: 100, ClusterJoinTarget: "https://10.0.0.5:6443"})

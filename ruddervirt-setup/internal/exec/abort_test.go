@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-// TestCancelSendsSIGTERMNotSIGKILL is the property the whole abort depends
-// on: every privileged command runs as `sudo <cmd>`, sudo relays SIGTERM
-// to its root child, but SIGKILL kills only sudo and orphans the child. So
-// cancelling a command's context must deliver SIGTERM. The script records
-// the signal it receives via a TERM trap, which a SIGKILL could never run.
+// TestCancelSendsSIGTERMNotSIGKILL tests the property that the abort depends
+// on. Each privileged command runs as `sudo <cmd>`. sudo sends SIGTERM on to
+// its root child, but SIGKILL stops only sudo and leaves the child orphaned.
+// Thus a context cancel must send SIGTERM. The script records the signal
+// with a TERM trap, which cannot run on SIGKILL.
 func TestCancelSendsSIGTERMNotSIGKILL(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "got-term")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -28,7 +28,7 @@ func TestCancelSendsSIGTERMNotSIGKILL(t *testing.T) {
 			`trap 'echo term > "$0"; exit 0' TERM; echo started; sleep 30 & wait`, marker)
 	}()
 	select {
-	case <-lines: // started - the trap is installed
+	case <-lines: // Started. The trap is installed.
 	case <-time.After(5 * time.Second):
 		t.Fatal("script never started")
 	}
@@ -43,9 +43,9 @@ func TestCancelSendsSIGTERMNotSIGKILL(t *testing.T) {
 	}
 }
 
-// TestAbortStepsInterruptsSleepAndResets: SleepStep returns ErrAborted
-// promptly once aborted, everything stays aborted until BeginSteps, and
-// BeginSteps gives the next pipeline a live context again.
+// TestAbortStepsInterruptsSleepAndResets: SleepStep returns ErrAborted soon
+// after an abort. Everything stays aborted until BeginSteps. BeginSteps
+// gives the next pipeline a live context again.
 func TestAbortStepsInterruptsSleepAndResets(t *testing.T) {
 	BeginSteps()
 	t.Cleanup(BeginSteps)
@@ -75,9 +75,9 @@ func TestAbortStepsInterruptsSleepAndResets(t *testing.T) {
 }
 
 // TestAbortedStepCommandReportsErrAborted: a step command (RunPrivileged)
-// cut off by an abort reports ErrAborted - "aborted by operator" in the
-// pipeline log - not the raw "signal: terminated", and one started after
-// the abort never runs at all.
+// that an abort stops reports ErrAborted, which shows as "aborted by
+// operator" in the pipeline log. It does not report the raw "signal:
+// terminated". A command that starts after the abort never runs.
 func TestAbortedStepCommandReportsErrAborted(t *testing.T) {
 	BeginSteps()
 	t.Cleanup(BeginSteps)
@@ -115,7 +115,7 @@ func TestAbortedStepCommandReportsErrAborted(t *testing.T) {
 	}
 }
 
-// funcRunner is a CommandRunner whose every method runs f(ctx).
+// funcRunner is a CommandRunner. Each of its methods runs f(ctx).
 type funcRunner func(ctx context.Context) error
 
 func (f funcRunner) Run(ctx context.Context, _ string, _ ...string) error { return f(ctx) }

@@ -12,10 +12,10 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// TestRenderSubstituteApplySuccess exercises the substitute/tempfile/apply
-// half of the shape shared by applyKubeOvn/ApplyAileron/applyStabilizer/
-// ApplyMultus, using kube-ovn.yaml's actual placeholder set (5
-// substitutions) as a realistic stand-in for all four.
+// TestRenderSubstituteApplySuccess tests the replacement, temporary file,
+// and apply half of the shape that applyKubeOvn, ApplyAileron,
+// applyStabilizer, and ApplyMultus share. It uses the real placeholders of
+// kube-ovn.yaml (5 replacements) as an example for all four.
 func TestRenderSubstituteApplySuccess(t *testing.T) {
 	const kubectlBin = "/usr/local/bin/kubectl"
 	const template = `apiVersion: helm.cattle.io/v1
@@ -35,8 +35,9 @@ spec:
 			t.Errorf("unexpected command: %s %v", name, args)
 			return exectest.Outcome{}
 		}
-		// Tempfile path is the last arg - read it now since renderSubstituteApply
-		// removes it once this call returns.
+		// The path of the temporary file is the last argument. Read the file
+		// now, because renderSubstituteApply removes it when this call
+		// returns.
 		tmpPath := args[len(args)-1]
 		data, err := os.ReadFile(tmpPath)
 		if err != nil {
@@ -75,8 +76,8 @@ spec:
 	}
 }
 
-// TestRenderSubstituteApplyNoPlaceholders confirms an empty/nil placeholder
-// list renders the template unmodified without panicking.
+// TestRenderSubstituteApplyNoPlaceholders makes sure that an empty or nil
+// placeholder list renders the template with no change and does not panic.
 func TestRenderSubstituteApplyNoPlaceholders(t *testing.T) {
 	const kubectlBin = "/usr/local/bin/kubectl"
 	const template = "spec:\n  version: __MULTUS_VERSION__\n"
@@ -105,8 +106,8 @@ func TestRenderSubstituteApplyNoPlaceholders(t *testing.T) {
 	}
 }
 
-// TestRenderSubstituteApplyKubectlFailure confirms a kubectl apply failure
-// propagates as renderSubstituteApply's own error.
+// TestRenderSubstituteApplyKubectlFailure makes sure that
+// renderSubstituteApply returns a kubectl apply failure as its own error.
 func TestRenderSubstituteApplyKubectlFailure(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		return exectest.Outcome{Err: exectest.ErrFake}
@@ -123,9 +124,9 @@ func TestRenderSubstituteApplyKubectlFailure(t *testing.T) {
 	}
 }
 
-// TestRenderAndApplyUnknownManifest confirms a missing embedded manifest
-// fails before ever invoking kubectl, preserving WriteManifestFile's own
-// guarantee since RenderAndApply calls it first.
+// TestRenderAndApplyUnknownManifest makes sure that a missing embedded
+// manifest fails before kubectl runs. RenderAndApply calls WriteManifestFile
+// first, so it keeps the same guarantee.
 func TestRenderAndApplyUnknownManifest(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		t.Errorf("unexpected command for an unknown manifest file: %s %v", name, args)

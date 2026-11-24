@@ -9,35 +9,34 @@ import (
 	"ruddervirt-setup/internal/exec"
 )
 
-// ClusterComponentVersions reports the version each cluster-wide component
-// actually runs, read from the cluster itself rather than from this node's
-// ruddervirt-setup.yaml.
+// ClusterComponentVersions reports the version that each cluster-wide
+// component runs. It reads the versions from the cluster, not from the
+// ruddervirt-setup.yaml of this node.
 //
-// This matters because every component here is cluster-scoped while
-// ruddervirt-setup.yaml is per-node, so the two drift the moment a cluster
-// has more than one node:
+// This is important, because each component here applies to the full
+// cluster, but ruddervirt-setup.yaml is different on each node. Thus the two
+// become different as soon as a cluster has more than one node:
 //
-//   - a node that joined an existing cluster has whatever versions its
-//     installer image shipped as defaults, which have nothing to do with
-//     what the cluster runs - rendering those as the current versions is
-//     simply wrong;
-//   - after an upgrade performed from any one node, every *other* node's
-//     config is stale, and would re-apply its own older version - a
-//     downgrade - on its next Apply.
+//   - A node that joined an existing cluster has the default versions of its
+//     installer image. Those defaults are not related to what the cluster
+//     runs, so to show them as the current versions is wrong.
+//   - After an upgrade from one node, the configuration of each other node
+//     is old. On its next Apply, that node applies its older version again,
+//     which is a downgrade.
 //
-// Reading the versions back from the cluster is what makes a cluster-wide
-// upgrade safe to drive from any node: the cluster, not a node's config
-// file, is the source of truth, and each node picks the change up the next
-// time it looks (see versions.NewerVersion for the reconciliation rule).
+// Because the versions come from the cluster, a cluster-wide upgrade is safe
+// from any node. The cluster, not the configuration file of a node, is the
+// source of truth. Each node gets the change the next time it looks (see
+// versions.NewerVersion for the merge rule).
 //
-// An empty field means "could not determine" - the component isn't
-// installed yet, the API was unreachable, or its version isn't in the shape
-// we expect - and every caller must treat that as "no information" rather
-// than as a version, falling back to this node's configured value.
+// An empty field means "not known". The component is not installed yet, the
+// API was not reachable, or the version has an unexpected shape. Each caller
+// must treat it as "no information" and not as a version, and must use the
+// configured value of this node.
 type ClusterComponentVersions struct {
-	// Reachable is false when k3s isn't running on this node, so nothing
-	// below was even attempted. Distinguishes "the cluster says these
-	// components aren't installed" from "we never got to ask".
+	// Reachable is false when k3s does not run on this node, so nothing
+	// below was tried. It separates "the cluster says that these components
+	// are not installed" from "we did not ask".
 	Reachable bool
 
 	KubeOVN  string
@@ -47,18 +46,18 @@ type ClusterComponentVersions struct {
 	Aileron  string
 }
 
-// clusterVersionTag runs a bounded, non-interactive `kubectl get ... -o
-// jsonpath=...` and normalizes the result into the leading-"v" tag shape
-// ruddervirt-setup's config and version pickers use everywhere.
+// clusterVersionTag runs a non-interactive `kubectl get ... -o jsonpath=...`
+// with a time limit. It changes the result into the tag shape with a leading
+// "v" that the configuration and the version pickers of ruddervirt-setup
+// use.
 //
-// The normalization is load-bearing, not cosmetic: the three HelmChart
-// components store the tag differently. kube-ovn and multus get the
-// configured value substituted verbatim (so "v1.15.32"), while Aileron's
-// chart version is deliberately stripped of its "v" because Helm chart
-// versions must be bare semver (see aileron.ApplyAileron). Reading either
-// shape back and re-adding the "v" when it's missing gives one comparable
-// form, so a version read from the cluster can be compared against a
-// configured one with versions.CompareSemver.
+// This change is necessary, not only cosmetic. The three HelmChart
+// components store the tag in different ways. kube-ovn and multus get the
+// configured value with no change (for example "v1.15.32"). The Aileron
+// chart version has no "v", because a Helm chart version must be plain
+// semver (see aileron.ApplyAileron). The function adds the "v" if it is
+// missing, so both shapes become one form. Then versions.CompareSemver can
+// compare a version from the cluster with a configured version.
 func clusterVersionTag(kubectlBin string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
 	defer cancel()
@@ -69,10 +68,10 @@ func clusterVersionTag(kubectlBin string, args ...string) string {
 	return normalizeVersionTag(string(out))
 }
 
-// normalizeVersionTag trims a jsonpath result and re-adds the leading "v"
-// when it's missing, so a version read off the cluster is directly
-// comparable with a configured one. Split out from clusterVersionTag to be
-// testable without a cluster.
+// normalizeVersionTag removes whitespace from a jsonpath result and adds the
+// leading "v" if it is missing. Thus a version from the cluster compares
+// directly with a configured version. It is separate from clusterVersionTag,
+// so tests do not need a cluster.
 func normalizeVersionTag(raw string) string {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -84,18 +83,19 @@ func normalizeVersionTag(raw string) string {
 	return v
 }
 
-// FetchClusterComponentVersions probes the live cluster for every
-// cluster-wide component's running version. Synchronous and bounded by
-// StatusCheckTimeout per probe, in the same spirit as FetchServiceStatuses -
-// callers run it as a background tea.Cmd, never on the render path.
+// FetchClusterComponentVersions reads the running version of each
+// cluster-wide component from the live cluster. It is synchronous, and each
+// probe has the time limit StatusCheckTimeout, like FetchServiceStatuses.
+// Callers run it as a background tea.Cmd, never on the render path.
 //
-// Gated on K3sServiceActive for the reason that function documents: before
-// k3s is installed the kubectl wrapper execs a shebang-less placeholder and
-// POSIX shell's ENOEXEC fallback makes every `kubectl get` exit 0 with empty
-// output. Without this gate a fresh node would read every component as
-// "" - harmless here, since "" means "unknown" - but the same false success
-// is a real hazard for callers that branch on Reachable, so the gate stays
-// where every other kubectl probe in this package has it.
+// It runs only if K3sServiceActive is true, for the reason in the comment of
+// that function. Before k3s is installed, the kubectl wrapper runs a
+// placeholder file with no shebang. The ENOEXEC fallback of the POSIX shell
+// then makes each `kubectl get` exit with 0 and no output. Without this
+// check, a new node reads each component as "". That is not a problem here,
+// because "" means "unknown". But the same false success is a real risk for
+// callers that use Reachable, so this check stays, like in each other
+// kubectl probe in this package.
 func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 	if !K3sServiceActive() || !HaveNonInteractiveSudo() {
 		return ClusterComponentVersions{}
@@ -103,14 +103,15 @@ func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 
 	v := ClusterComponentVersions{Reachable: true}
 
-	// The three k3s HelmChart CRs (helm.cattle.io/v1) carry the version the
-	// chart was asked to install in spec.version. That's "declared", not
-	// "rolled out" - if a helm-install Job is mid-flight or failed, this is
-	// ahead of reality. Deliberate: it's the value ruddervirt-setup itself
-	// wrote and would otherwise re-apply, so it's the right thing to
-	// reconcile a node's config against. (The Aileron row has a true
-	// applied-vs-declared display for the stabilizer-managed case already -
-	// see UpdateModel.ViewVersions.)
+	// The three k3s HelmChart CRs (helm.cattle.io/v1) hold the version that
+	// the chart must install in spec.version. That is the declared version,
+	// not the rolled-out version. If a helm-install Job is running or
+	// failed, the value is ahead of the real state. This is on purpose. It
+	// is the value that ruddervirt-setup wrote and can apply again, so it is
+	// the correct value to merge with the configuration of a node. The
+	// Aileron row already shows the applied and the declared versions for
+	// the case where stabilizer manages Aileron (see
+	// UpdateModel.ViewVersions).
 	v.KubeOVN = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "kube-ovn",
 		"-o", "jsonpath={.spec.version}")
 	v.Multus = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "multus",
@@ -118,15 +119,16 @@ func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 	v.Aileron = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "aileron",
 		"-o", "jsonpath={.spec.version}")
 
-	// KubeVirt and CDI are operator-reconciled, so their own status reports
-	// what is actually running, which is strictly better than a declared
-	// value. status.observedKubeVirtVersion/observedVersion only advance once
-	// the operator has finished rolling the new version out; during an
-	// upgrade they still read the old version, which is the honest answer
-	// and keeps a half-finished upgrade from being recorded as done.
+	// The operators of KubeVirt and CDI reconcile them, so their status
+	// shows what really runs. That is better than a declared value.
+	// status.observedKubeVirtVersion and observedVersion change only after
+	// the operator finished the rollout of the new version. During an
+	// upgrade, they still show the old version. That is the correct answer,
+	// and it prevents a record of a half-finished upgrade as done.
 	//
-	// Resource names match the readiness probes in status.go: the KubeVirt CR
-	// is namespaced (kubevirt/kubevirt), the CDI CR is cluster-scoped (cdi).
+	// The resource names are the same as in the readiness probes in
+	// status.go. The KubeVirt CR has a namespace (kubevirt/kubevirt), and
+	// the CDI CR applies to the full cluster (cdi).
 	v.KubeVirt = clusterVersionTag(kubectlBin, "-n", "kubevirt", "get", "kubevirt", "kubevirt",
 		"-o", "jsonpath={.status.observedKubeVirtVersion}")
 	v.CDI = clusterVersionTag(kubectlBin, "get", "cdi", "cdi",

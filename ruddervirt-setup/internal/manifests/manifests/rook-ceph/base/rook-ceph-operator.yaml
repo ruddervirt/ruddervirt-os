@@ -11,21 +11,22 @@ spec:
   createNamespace: true
   version: v1.18.8
   valuesContent: |-
-    # Disable ceph-csi-operator integration (uses traditional CSI deployment)
+    # Turn off the ceph-csi-operator integration (use the traditional CSI
+    # deployment).
     useCSIOperator: false
 
-    # Only enable RBD (block storage) - disable CephFS and NFS
+    # Turn on only RBD (block storage). Turn off CephFS and NFS.
     csi:
       enableRbdDriver: true
       enableCephfsDriver: false
       enableNFSDriver: false
       provisionerReplicas: 1
-      # Enable topology-aware provisioning for local-first storage
+      # Turn on topology-aware provisioning, so storage is local first.
       topology:
         enabled: true
         domainLabels:
           - kubernetes.io/hostname
-      # Only run CSI nodeplugin on nodes labeled ruddervirt=metal
+      # Run the CSI nodeplugin only on nodes with the label ruddervirt=metal.
       csiRBDPluginNodeAffinity:
         nodeSelectorTerms:
           - matchExpressions:
@@ -34,10 +35,10 @@ spec:
                 values:
                   - metal
 
-    # Disable discovery daemon
+    # Turn off the discovery daemon.
     enableDiscoveryDaemon: false
 
-    # Resource limits for operator
+    # Resource limits for the operator.
     resources:
       requests:
         cpu: 100m

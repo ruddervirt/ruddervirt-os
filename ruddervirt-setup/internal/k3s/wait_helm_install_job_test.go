@@ -11,9 +11,9 @@ import (
 	"ruddervirt-setup/internal/exec/exectest"
 )
 
-// TestWaitForHelmInstallJobSuccess covers the shape shared by
-// internal/aileron's ApplyAileron and internal/stabilizer's
-// applyStabilizer: poll for the Job to exist, then wait for it to reach
+// TestWaitForHelmInstallJobSuccess tests the shape that ApplyAileron in
+// internal/aileron and applyStabilizer in internal/stabilizer share. It
+// polls until the Job exists, then waits until the Job has
 // condition=complete.
 func TestWaitForHelmInstallJobSuccess(t *testing.T) {
 	const kubectlBin = "/usr/local/bin/kubectl"
@@ -74,9 +74,9 @@ func TestWaitForHelmInstallJobSuccess(t *testing.T) {
 	}
 }
 
-// TestWaitForHelmInstallJobCompletionFailure confirms a job that never
-// reaches condition=complete propagates as an error, not masked by the
-// componentLabel-formatted progress messages.
+// TestWaitForHelmInstallJobCompletionFailure makes sure that a Job that
+// never gets condition=complete returns an error. The progress messages with
+// componentLabel do not hide it.
 func TestWaitForHelmInstallJobCompletionFailure(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		if exectest.CmdContains(name, args, "wait", "--for=condition=complete") {
@@ -94,6 +94,6 @@ func TestWaitForHelmInstallJobCompletionFailure(t *testing.T) {
 	}
 }
 
-// Note: the poll phase's 60 attempts / 5s interval aren't parametrized, so
-// a real end-to-end timeout test would take 5 minutes and isn't included
-// here, consistent with this module's other PollUntil-based tests.
+// The poll phase has fixed values (60 tries, 5 seconds apart). Thus a real
+// end-to-end timeout test takes 5 minutes, and this file does not include
+// one. The other PollUntil tests in this module do the same.

@@ -21,30 +21,31 @@ import (
 	versionspkg "ruddervirt-setup/internal/versions"
 )
 
-// UpdateModel is the update-versions wizard's sub-model
+// UpdateModel is the sub-model of the update-versions wizard
 // (screenUpdateVersions, screenUpdateChecking, screenUpdateConfirm,
-// screenUpdate) - the "update" menu's landing page (a ruddervirt-setup row
-// plus the component-version fields moved out of Settings,
-// config.SettingField.UpdateScreen) through to the self-update pipeline
-// itself (internal/selfupdate). The second screen group to wire in
-// internal/tui/pipeline's generic step-runner: Pipeline backs screenUpdate
-// exactly the way InstallModel.Pipeline backs screenInstall, for
-// selfupdate.UpdateSteps instead of installSteps.
+// screenUpdate). It goes from the first page of the "update" menu to the
+// self-update pipeline (internal/selfupdate). The first page has a
+// ruddervirt-setup row and the component-version fields that are not in
+// Settings (config.SettingField.UpdateScreen). Pipeline runs screenUpdate in
+// the same way that InstallModel.Pipeline runs screenInstall, but for
+// selfupdate.UpdateSteps and not installSteps.
 //
-// The guarded Aileron-version special-casing (routing screenUpdateVersions'
-// "Aileron version" row into the stabilizer-version-confirm flow once a
-// stabilizer HelmChart is detected - see
-// TestAileronVersionOnceStabilizerDetected) stays in app.go: it dispatches
-// into screens this group doesn't own (screenStabilizerVersionConfirm/
-// Apply), so it's cross-group routing. Same reason settingsSaving/
-// settingsError (shared with Settings) and the version/stabilizer caches
-// (also read by MenuModel's "available upgrade" icons) stay on the root
-// Model, threaded through UpdateViewParams instead of duplicated here.
+// The special case for the Aileron version stays in app.go. After a
+// stabilizer HelmChart is detected, it sends the "Aileron version" row of
+// screenUpdateVersions to the stabilizer version confirm flow (see
+// TestAileronVersionOnceStabilizerDetected). It goes to screens that this
+// group does not own (screenStabilizerVersionConfirm and
+// screenStabilizerVersionApply), so it is routing between groups. For the
+// same reason, settingsSaving and settingsError (shared with Settings) and
+// the version and stabilizer caches (which the "available upgrade" icons of
+// MenuModel also read) stay on the root Model. View gets them through
+// UpdateViewParams, and they are not copied here.
 type UpdateModel struct {
-	// Cursor/Scroll/Picking/PickCursor/PickScroll/PickOptions back
-	// screenUpdateVersions' table/picker - same shape as SettingsModel, for
-	// UpdateRows() instead of SettingsModel.Rows(). Unlike Settings, every
-	// UpdateScreen field is picker-only, so there's no Editing/Input field.
+	// Cursor, Scroll, Picking, PickCursor, PickScroll, and PickOptions are
+	// for the table and the picker of screenUpdateVersions. They have the
+	// same shape as in SettingsModel, but for UpdateRows() and not
+	// SettingsModel.Rows(). Each UpdateScreen field uses only a picker, so
+	// there is no Editing or Input field, unlike Settings.
 	Cursor      int
 	Scroll      int
 	Picking     bool
@@ -52,16 +53,17 @@ type UpdateModel struct {
 	PickScroll  int
 	PickOptions []string
 
-	// ApplyFrom is the row Cursor was on when ↓ moved it onto Apply
-	// upgrades, so ↑ from Apply returns to the same column instead of
-	// always landing in one of them (see Down/Up and UpdateColumns).
+	// ApplyFrom is the row that Cursor was on when ↓ moved it to Apply
+	// upgrades. Thus ↑ from Apply goes back to the same column and does not
+	// always go to one of the two columns (see Down, Up, and UpdateColumns).
 	ApplyFrom int
 
-	// Checking/CheckErr/LatestVersion/BinaryURL/ChecksumHex/AlreadyLatest
-	// back screenUpdateChecking's brief background check (checkForUpdateCmd,
-	// update.go). CheckErr is write-only - never read back, since app.go's
-	// updateCheckMsg handler routes an error to screenResult instead -
-	// preserved as-is rather than "fixed" here.
+	// Checking, CheckErr, LatestVersion, BinaryURL, ChecksumHex, and
+	// AlreadyLatest are for the short background check of
+	// screenUpdateChecking (checkForUpdateCmd in update.go). The code writes
+	// CheckErr but never reads it, because the updateCheckMsg handler in
+	// app.go sends an error to screenResult. The field stays as it is, and
+	// this comment does not change the code.
 	Checking      bool
 	CheckErr      string
 	LatestVersion string
@@ -69,38 +71,43 @@ type UpdateModel struct {
 	ChecksumHex   string
 	AlreadyLatest bool
 
-	// ConfirmInput/ConfirmError back screenUpdateConfirm's yes/no prompt.
+	// ConfirmInput and ConfirmError are for the yes or no prompt of
+	// screenUpdateConfirm.
 	ConfirmInput textinput.Model
 	ConfirmError string
 
-	// Pipeline runs selfupdate.UpdateSteps for screenUpdate itself (see
-	// struct doc). Installed mirrors InstallModel/OSUpdateModel's own
-	// pipeline-completion flag: main.go's boot loop reads it (once
-	// Pipeline.Done) to decide whether to re-exec into the freshly-installed
-	// binary, since finishing this pipeline replaces the running binary
-	// itself (unlike OSUpdateModel).
+	// Pipeline runs selfupdate.UpdateSteps for screenUpdate (see the struct
+	// doc). Installed is the pipeline-done flag, like in InstallModel and
+	// OSUpdateModel. The boot loop in main.go reads it (after Pipeline.Done)
+	// to decide whether to run exec on the new binary. This pipeline
+	// replaces the running binary, which OSUpdateModel does not do.
 	Pipeline  pipeline.Model
 	Installed bool
 }
 
-// UpdateRow is one row of screenUpdateVersions' landing table: either the
-// ruddervirt-setup row (delegates into checkForUpdateCmd/
-// screenUpdateChecking), the operating-system row (delegates straight into
-// osupdate.OSUpdateSteps via OSUpdateModel, no separate check/confirm
-// step), or one of the component version fields moved out of Settings
-// (config.SettingField.UpdateScreen).
+// UpdateRow is one row of the table of screenUpdateVersions. It is one of
+// these:
+//
+//   - The ruddervirt-setup row, which opens checkForUpdateCmd and
+//     screenUpdateChecking.
+//   - The operating-system row, which goes directly to
+//     osupdate.OSUpdateSteps through OSUpdateModel, with no check or
+//     confirm step.
+//   - One of the component version fields that are not in Settings
+//     (config.SettingField.UpdateScreen).
 type UpdateRow struct {
 	IsSelfUpdate bool
 	IsOSUpdate   bool
 	Field        config.SettingField
 }
 
-// ClusterScoped reports whether r upgrades one cluster-wide object (applied
-// once, from any node) rather than this machine's own state - i.e. whether
-// its key is in config.ClusterScopedVersionFields. ruddervirt-setup, the OS
-// and k3s (a per-node binary, see ClusterScopedVersionFields' doc) are all
-// local. This is the split a remote upgrade path keys off: only cluster
-// rows make sense to drive against a cluster from somewhere else.
+// ClusterScoped reports whether r upgrades one object for the full cluster
+// (applied one time, from any node), and not the state of this machine. That
+// is, whether its key is in config.ClusterScopedVersionFields.
+// ruddervirt-setup, the OS, and k3s (a binary on each node, see the doc of
+// ClusterScopedVersionFields) are all local. A remote upgrade path uses this
+// split: only cluster rows make sense to upgrade on a cluster from another
+// place.
 func (r UpdateRow) ClusterScoped() bool {
 	if r.IsSelfUpdate || r.IsOSUpdate {
 		return false
@@ -108,7 +115,7 @@ func (r UpdateRow) ClusterScoped() bool {
 	return slices.Contains(config.ClusterScopedVersionFields, r.Field.Key)
 }
 
-// UpdateSection names the group an UpdateRow renders under on
+// UpdateSection names the group that an UpdateRow shows under on
 // screenUpdateVersions.
 func (r UpdateRow) UpdateSection() string {
 	if r.ClusterScoped() {
@@ -117,26 +124,29 @@ func (r UpdateRow) UpdateSection() string {
 	return UpdateSectionLocal
 }
 
-// Section headings for screenUpdateVersions' two row groups.
+// Section headings for the two row groups of screenUpdateVersions.
 const (
 	UpdateSectionLocal   = "This machine"
 	UpdateSectionCluster = "Cluster"
 )
 
-// UpdateSectionChromeLines is how many extra lines ViewVersions' section
-// layout adds over a single table: the one heading line above the two
-// side-by-side columns. Callers shrink VisibleRows by it to keep the scroll
-// window on screen.
+// UpdateSectionChromeLines is the number of extra lines that the section
+// layout of ViewVersions adds to a single table: the one heading line above
+// the two columns. Callers subtract it from VisibleRows, so the scroll
+// window stays on the screen.
 const UpdateSectionChromeLines = 1
 
-// UpdateRows lists screenUpdateVersions' rows: every local (this-machine)
-// row first - ruddervirt-setup, the operating system, then the local
-// config.SettingFields tagged UpdateScreen - followed by every
-// cluster-scoped row (see UpdateRow.ClusterScoped), each group in
-// config.SettingFields' order. Grouping here (not just in the view) keeps
-// each section contiguous (UpdateColumns splits it into the two columns). Apply isn't one
-// of these rows - same fixed-footer treatment as SettingsModel.Rows' Apply,
-// one cursor position past the last row here (see ScrollCursor).
+// UpdateRows lists the rows of screenUpdateVersions. First come all local
+// rows (this machine): ruddervirt-setup, the operating system, and then the
+// local config.SettingFields with UpdateScreen. Then come all cluster-scoped
+// rows (see UpdateRow.ClusterScoped). Each group is in the order of
+// config.SettingFields. The grouping is here and not only in the view, so
+// each section is one continuous block (UpdateColumns splits it into the two
+// columns).
+//
+// Apply is not one of these rows. It is a fixed footer like the Apply of
+// SettingsModel.Rows, one cursor position after the last row here (see
+// ScrollCursor).
 func UpdateRows() []UpdateRow {
 	local := []UpdateRow{{IsSelfUpdate: true}, {IsOSUpdate: true}}
 	var cluster []UpdateRow
@@ -155,13 +165,14 @@ func UpdateRows() []UpdateRow {
 }
 
 // UpdateRowCurrentValue renders the "Version" column for a
-// config.SettingField row: the field's lock reason if it's locked, otherwise
-// the version currently in effect (config.EffectiveVersion - the newer of
-// this node's configured value and what the live cluster runs).
+// config.SettingField row. If the field is locked, it shows the lock reason.
+// If not, it shows the version in effect now (config.EffectiveVersion: the
+// newer of the configured value of this node and the version that the live
+// cluster runs).
 //
-// The two non-SettingField rows (ruddervirt-setup, OS) and the
-// stabilizer-managed Aileron row are handled by ViewVersions' own rowValue
-// before it reaches here, since each has its own source of truth.
+// The two rows that are not a SettingField (ruddervirt-setup and OS) and the
+// Aileron row that stabilizer manages each have their own source of truth.
+// The rowValue function of ViewVersions handles them before they get here.
 func UpdateRowCurrentValue(r UpdateRow, p UpdateViewParams) string {
 	if r.Field.Locked != nil {
 		if locked, reason := r.Field.Locked(&p.Cfg, p.Versions); locked {
@@ -171,17 +182,19 @@ func UpdateRowCurrentValue(r UpdateRow, p UpdateViewParams) string {
 	return config.EffectiveVersion(r.Field, &p.Cfg, p.Versions)
 }
 
-// UpdateRowHasUpgrade reports whether r has something newer than what's
-// currently configured/running, given the same cross-group state
-// ViewVersions renders from (p). Generalized across every
-// config.SettingField row via its own options func (already filtered to "no
-// downgrades from current", so "any option isn't the current value" means
-// "an upgrade exists") rather than duplicating each component's version
-// comparator. The two non-SettingField rows (ruddervirt-setup, OS) and the
-// stabilizer-managed Aileron case (options come from
-// stabilizer.StabilizerVersionPickerOptions instead) are special-cased.
-// Exported so the home screen's menu can flag the "update" row without
-// duplicating this logic (see AnyUpdateAvailable, MenuModel.ViewHome).
+// UpdateRowHasUpgrade reports whether r has a version newer than the
+// configured or running version. It uses the same state from other groups
+// that ViewVersions renders from (p).
+//
+// It works for each config.SettingField row through the options function of
+// that row. That list already has no downgrades from the current version.
+// Thus "an option is not the current value" means "an upgrade exists", and
+// the function does not need the version comparison of each component. The
+// two rows that are not a SettingField (ruddervirt-setup and OS) and the
+// Aileron case with stabilizer (whose options come from
+// stabilizer.StabilizerVersionPickerOptions) are special cases. It is
+// exported, so the home screen menu can mark the "update" row without a copy
+// of this logic (see AnyUpdateAvailable and MenuModel.ViewHome).
 func UpdateRowHasUpgrade(r UpdateRow, p UpdateViewParams) bool {
 	versions := p.Versions
 	if r.IsSelfUpdate {
@@ -209,12 +222,13 @@ func UpdateRowHasUpgrade(r UpdateRow, p UpdateViewParams) bool {
 	if r.Field.Options == nil {
 		return false
 	}
-	// config.EffectiveVersion, not Field.Get: on a cluster-scoped field the
-	// configured value can be older than what the cluster runs (a joining
-	// node's image defaults, or any node other than the one an upgrade was
-	// performed from), and comparing against it would flag a stale "upgrade
-	// available" for a version already installed - or worse, one older than
-	// installed. Same value the row renders, see UpdateRowCurrentValue.
+	// Use config.EffectiveVersion, not Field.Get. On a cluster-scoped field,
+	// the configured value can be older than the version that the cluster
+	// runs. This occurs on a joining node with the defaults of its image,
+	// and on each node other than the one that did an upgrade. A comparison
+	// with that value shows a false "upgrade available" for a version that
+	// is already installed, or for a version older than the installed one.
+	// UpdateRowCurrentValue shows the same value.
 	current := config.EffectiveVersion(r.Field, &p.Cfg, versions)
 	for _, o := range r.Field.Options(&p.Cfg, versions) {
 		if o != current {
@@ -224,9 +238,9 @@ func UpdateRowHasUpgrade(r UpdateRow, p UpdateViewParams) bool {
 	return false
 }
 
-// AnyUpdateAvailable reports whether any screenUpdateVersions row
-// (ruddervirt-setup, OS, or a component) has an upgrade available, for the
-// home screen's "update" menu row (see MenuModel.ViewHome).
+// AnyUpdateAvailable reports whether a row of screenUpdateVersions
+// (ruddervirt-setup, OS, or a component) has an upgrade available. The
+// "update" menu row of the home screen uses it (see MenuModel.ViewHome).
 func AnyUpdateAvailable(p UpdateViewParams) bool {
 	for _, r := range UpdateRows() {
 		if UpdateRowHasUpgrade(r, p) {
@@ -236,11 +250,12 @@ func AnyUpdateAvailable(p UpdateViewParams) bool {
 	return false
 }
 
-// UpdateColumns splits UpdateRows' indices into screenUpdateVersions' two
-// side-by-side columns: this machine on the left, the cluster on the right.
-// Cursor stays a flat index into UpdateRows (so app.go's Enter handling and
-// the Apply position, len(UpdateRows()), are unchanged); these are just the
-// two views of it navigation and rendering work in.
+// UpdateColumns splits the indices of UpdateRows into the two columns of
+// screenUpdateVersions: this machine on the left, and the cluster on the
+// right. Cursor stays one flat index into UpdateRows, so the Enter handling
+// of app.go and the Apply position, len(UpdateRows()), do not change. The
+// columns are only the two views of that index that navigation and rendering
+// use.
 func UpdateColumns() (local, cluster []int) {
 	for i, r := range UpdateRows() {
 		if r.ClusterScoped() {
@@ -252,7 +267,8 @@ func UpdateColumns() (local, cluster []int) {
 	return local, cluster
 }
 
-// cursorColumn returns the column holding row and row's offset within it.
+// cursorColumn returns the column that holds row, and the position of row in
+// that column.
 func cursorColumn(row int) (col []int, pos int) {
 	local, cluster := UpdateColumns()
 	for _, c := range [][]int{local, cluster} {
@@ -265,10 +281,11 @@ func cursorColumn(row int) (col []int, pos int) {
 	return local, 0
 }
 
-// ScrollCursor is the cursor's offset within its own column, for the
-// scroll window both columns share (ViewVersions shows the same offsets
-// [Scroll, Scroll+visible) of each). On Apply upgrades it's the offset of
-// the row ↓ came from, so landing on Apply doesn't jump the window.
+// ScrollCursor is the position of the cursor in its own column, for the
+// scroll window that both columns share. ViewVersions shows the same
+// positions [Scroll, Scroll+visible) of each column. On Apply upgrades, it
+// is the position of the row that ↓ came from, so the window does not jump
+// when the cursor goes to Apply.
 func (m UpdateModel) ScrollCursor() int {
 	row := m.Cursor
 	if row >= len(UpdateRows()) {
@@ -278,13 +295,13 @@ func (m UpdateModel) ScrollCursor() int {
 	return pos
 }
 
-// Up moves the cursor (picker or table, whichever is active) up by one,
-// re-clamping scroll - called directly from app.go on tea.KeyUp while
-// screenUpdateVersions is current, same named-navigation-method shape as
-// SettingsModel.Up. No Editing guard, unlike Settings' Up (see struct doc:
-// there's no free-text edit mode here). In the table, ↑ stays within the
-// cursor's column (stopping at its top row), and from Apply upgrades
-// returns to the row ↓ left (ApplyFrom).
+// Up moves the cursor of the picker or the table, whichever is active, up by
+// one, and limits the scroll again. app.go calls it directly on tea.KeyUp
+// while screenUpdateVersions is the current screen, like SettingsModel.Up.
+// It has no Editing check, unlike the Up of Settings, because there is no
+// free-text edit mode here (see the struct doc). In the table, ↑ stays in
+// the column of the cursor and stops at its top row. From Apply upgrades, it
+// goes back to the row that ↓ left (ApplyFrom).
 func (m UpdateModel) Up(visibleRows int) UpdateModel {
 	if m.Picking {
 		if m.PickCursor > 0 {
@@ -302,9 +319,9 @@ func (m UpdateModel) Up(visibleRows int) UpdateModel {
 	return m
 }
 
-// Down mirrors Up - see its doc comment. ↓ past the bottom of either column
-// lands on Apply upgrades (Cursor == len(UpdateRows()), see ScrollCursor),
-// remembering where it came from in ApplyFrom.
+// Down is the opposite of Up. See its doc comment. ↓ past the bottom of
+// either column goes to Apply upgrades (Cursor == len(UpdateRows()), see
+// ScrollCursor) and records the start row in ApplyFrom.
 func (m UpdateModel) Down(visibleRows int) UpdateModel {
 	if m.Picking {
 		if m.PickCursor < len(m.PickOptions)-1 {
@@ -325,15 +342,16 @@ func (m UpdateModel) Down(visibleRows int) UpdateModel {
 	return m
 }
 
-// Left/Right move the table cursor to the other column at the same offset
-// (clamped to that column's length). No-ops in the picker, on Apply
-// upgrades, and when already in the target column.
+// Left and Right move the table cursor to the other column at the same
+// position, limited to the length of that column. They do nothing in the
+// picker, on Apply upgrades, or when the cursor is already in the target
+// column.
 func (m UpdateModel) Left(visibleRows int) UpdateModel {
 	local, _ := UpdateColumns()
 	return m.switchColumn(local, visibleRows)
 }
 
-// Right - see Left.
+// Right: see Left.
 func (m UpdateModel) Right(visibleRows int) UpdateModel {
 	_, cluster := UpdateColumns()
 	return m.switchColumn(cluster, visibleRows)
@@ -352,11 +370,11 @@ func (m UpdateModel) switchColumn(target []int, visibleRows int) UpdateModel {
 	return m
 }
 
-// ClearConfirm blanks and blurs ConfirmInput and clears ConfirmError,
-// leaving every other field (notably Cursor/Scroll/Picking) untouched -
-// app.go calls this when Esc cancels screenUpdateConfirm back into
-// screenUpdateVersions, which must keep the operator's table position,
-// unlike Reset below.
+// ClearConfirm empties ConfirmInput, removes its focus, and clears
+// ConfirmError. It does not change any other field, for example Cursor,
+// Scroll, or Picking. app.go calls it when Esc cancels screenUpdateConfirm
+// back to screenUpdateVersions, which must keep the table position of the
+// operator. Reset below is different.
 func (m UpdateModel) ClearConfirm() UpdateModel {
 	m.ConfirmInput.SetValue("")
 	m.ConfirmInput.Blur()
@@ -364,13 +382,14 @@ func (m UpdateModel) ClearConfirm() UpdateModel {
 	return m
 }
 
-// Reset clears every field back to its just-entered zero value, except
-// PickOptions (always repopulated before Picking flips true again, see
-// ViewVersions' picker branch) and Installed (only ever set true right
-// before quitting, so there's no further screen to land back on). app.go
-// calls this landing on screenUpdateVersions fresh (from the "update" menu,
-// or resuming after a forced hostname declaration) and from the generic
-// cross-group Esc handler that abandons any flow back to screenMenu.
+// Reset sets each field back to its zero start value, except PickOptions and
+// Installed. PickOptions is always filled again before Picking becomes true
+// (see the picker branch of ViewVersions). Installed is set to true only
+// immediately before the process quits, so there is no next screen.
+//
+// app.go calls it when screenUpdateVersions opens new, from the "update"
+// menu or after a forced hostname change. The general Esc handler, which
+// leaves any flow and goes back to screenMenu, also calls it.
 func (m UpdateModel) Reset() UpdateModel {
 	m.Cursor = 0
 	m.Scroll = 0
@@ -391,21 +410,21 @@ func (m UpdateModel) Reset() UpdateModel {
 	return m
 }
 
-// Update forwards key presses to ConfirmInput. The yes/no submit logic
-// (launching Pipeline via pipeline.New, which needs
-// selfupdate.UpdateSteps/config.Config) and confirm/cancel Esc handling
-// stay in app.go, called directly against this struct's fields - same
-// convention as InstallModel.
+// Update sends key presses to ConfirmInput. The yes or no submit logic stays
+// in app.go, because it starts Pipeline with pipeline.New, which needs
+// selfupdate.UpdateSteps and config.Config. The Esc handling for confirm and
+// cancel also stays in app.go. app.go uses the fields of this struct
+// directly, like for InstallModel.
 func (m UpdateModel) Update(msg tea.Msg) (UpdateModel, tea.Cmd) {
 	var cmd tea.Cmd
 	m.ConfirmInput, cmd = m.ConfirmInput.Update(msg)
 	return m, cmd
 }
 
-// ViewChecking renders screenUpdateChecking. Holds no state of its own
-// (checking for an update is a brief background step, same as
-// InstallModel.ViewPlanning); kept as a method so every screen in this
-// group renders from the same place.
+// ViewChecking renders screenUpdateChecking. It has no state, because the
+// update check is a short background step, like InstallModel.ViewPlanning.
+// It is a method so that all screens in this group render from the same
+// place.
 func (m UpdateModel) ViewChecking() string {
 	return "\n" + tui.HelpStyle.Render("Checking for updates...") + "\n"
 }
@@ -424,12 +443,11 @@ func (m UpdateModel) ViewConfirm() string {
 	return s
 }
 
-// ViewRunning renders screenUpdate - the running self-update pipeline
-// itself - via pipeline.Model.View. Unlike
-// InstallModel.ViewInstall/OSUpdateModel.View, the done copy carries no
-// "Press Esc..." hint: a successful self-update quits the process
-// immediately (see app.go's stepDoneMsg handling) rather than waiting for
-// the operator to press Esc.
+// ViewRunning renders screenUpdate, the running self-update pipeline, with
+// pipeline.Model.View. Unlike InstallModel.ViewInstall and
+// OSUpdateModel.View, the done text has no "Press Esc..." hint. A successful
+// self-update quits the process immediately (see the stepDoneMsg handling in
+// app.go), and does not wait for Esc.
 func (m UpdateModel) ViewRunning(visibleLines int) string {
 	return m.Pipeline.View(
 		"Updating ruddervirt-setup...",
@@ -439,12 +457,12 @@ func (m UpdateModel) ViewRunning(visibleLines int) string {
 	)
 }
 
-// UpdateViewParams bundles the cross-group state ViewVersions needs beyond
-// m itself - cfg, the version/stabilizer caches, the two
-// non-config.SettingField rows' "available" flags, and the shared
-// saving/error feedback text (also written by the Settings screen) - so
-// they stay on the root Model rather than being duplicated onto this
-// struct, same convention as SettingsViewParams.
+// UpdateViewParams holds the state from other groups that ViewVersions
+// needs, in addition to m: cfg, the version and stabilizer caches, the
+// "available" flags of the two rows that are not a config.SettingField, and
+// the shared saving and error text (which the Settings screen also writes).
+// Thus these values stay on the root Model and are not copied onto this
+// struct, like SettingsViewParams.
 type UpdateViewParams struct {
 	Cfg                     config.Config
 	Versions                config.VersionCache
@@ -457,8 +475,8 @@ type UpdateViewParams struct {
 	VisibleRows             int
 }
 
-// ViewVersions renders screenUpdateVersions - both the picker overlay and
-// the main table view.
+// ViewVersions renders screenUpdateVersions: the picker overlay and the main
+// table.
 func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 	if m.Picking {
 		rows := UpdateRows()
@@ -530,11 +548,12 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 	versions := p.Versions
 	rowHasUpgrade := func(r UpdateRow) bool { return UpdateRowHasUpgrade(r, p) }
 
-	// updateRowIconPrefix is a fixed-width (2 column) plain-text prefix
-	// baked into the label BEFORE fitCell/width computation, so alignment
-	// never shifts depending on which rows have an upgrade; color is
-	// applied after, same "style only after fitCell" rule as
-	// tui.ColorToggleArrow in SettingsModel.View.
+	// updateRowIconPrefix is a plain-text prefix with a fixed width of 2
+	// columns. The code adds it to the label before fitCell and the width
+	// calculation. Thus the alignment does not change when some rows have an
+	// upgrade and others do not. The color comes after, with the same rule
+	// as tui.ColorToggleArrow in SettingsModel.View: add the style only
+	// after fitCell.
 	updateRowIconPrefix := func(r UpdateRow) string {
 		if rowHasUpgrade(r) {
 			return "↑ "
@@ -565,11 +584,12 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 			return "-"
 		}
 		if r.Field.Key == "versions.aileron" && versions.StabilizerDetected {
-			// Once stabilizer manages it, shows the installed chart version
-			// (CHART_VERSION) as the primary value, with what the HelmChart
-			// resource asks for appended only when a rollout is pending or
-			// failed - same applied-vs-declared convention as
-			// stabilizerSettingRowDisplay (stabilizer_settings_tui.go).
+			// When stabilizer manages it, the row shows the installed chart
+			// version (CHART_VERSION) as the main value. It adds the version
+			// that the HelmChart resource asks for only when a rollout is
+			// pending or failed. This is the same applied and declared
+			// convention as stabilizerSettingRowDisplay
+			// (stabilizer_settings_tui.go).
 			if p.StabilizerSettingsState == nil {
 				return "loading..."
 			}
@@ -586,9 +606,10 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 		return UpdateRowCurrentValue(r, p)
 	}
 
-	// Natural column widths per side, then shrink to fit the terminal:
-	// always the wider side first, Version before Component, down to a
-	// floor that keeps labels legible (fitCell truncates with "…").
+	// Start with the natural column widths of each side. Then make them
+	// smaller to fit the terminal: the wider side first, Version before
+	// Component, down to a minimum that keeps the labels readable (fitCell
+	// cuts the text with "…").
 	const (
 		tableOverhead = 11 // "│" + cursor(3) + "│ " + " │ " + " │"
 		columnGap     = 2
@@ -626,8 +647,8 @@ fit:
 		case wider.label > minLabel:
 			wider.label--
 		default:
-			// The wider side is at its floor; try the other one before
-			// giving up and letting the line wrap.
+			// The wider side is at its minimum. Try the other side before
+			// the line wraps.
 			other := &right
 			if wider == &right {
 				other = &left
@@ -643,7 +664,7 @@ fit:
 	}
 	totalWidth := tw(left) + columnGap + tw(right)
 
-	// One shared scroll window: offsets [start, end) of each column.
+	// One shared scroll window: positions [start, end) of each column.
 	longest := len(localIdx)
 	if len(clusterIdx) > longest {
 		longest = len(clusterIdx)
@@ -659,9 +680,9 @@ fit:
 		sep := "├───┼" + strings.Repeat("─", w.label+2) + "┼" + strings.Repeat("─", w.value+2) + "┤"
 		bottom := "╰───┴" + strings.Repeat("─", w.label+2) + "┴" + strings.Repeat("─", w.value+2) + "╯"
 
-		// The shared offset, but never scrolled past this column's own
-		// end: the shorter column keeps a full window of its rows instead of
-		// emptying out while the longer one scrolls.
+		// Use the shared position, but never scroll past the end of this
+		// column. Thus the shorter column keeps a full window of its rows
+		// and does not become empty while the longer column scrolls.
 		colStart := start
 		if maxStart := len(idxs) - visible; colStart > maxStart {
 			colStart = maxStart
@@ -692,7 +713,8 @@ fit:
 			out += fmt.Sprintf("%s%s%s %s %s %s %s\n", tui.ColorBorders("│"), tui.CursorArrow(selected), tui.ColorBorders("│"), label, tui.ColorBorders("│"), value, tui.ColorBorders("│"))
 		}
 		out += tui.ColorBorders(bottom)
-		// Per-column scroll hints, since the two columns differ in length.
+		// Each column has its own scroll hints, because the two columns have
+		// different lengths.
 		if colStart > 0 {
 			out += "\n" + tui.HelpStyle.Render(fmt.Sprintf("  ↑ %d more above", colStart))
 		}
@@ -710,9 +732,9 @@ fit:
 	) + "\n"
 	s += tui.HelpStyle.Render("  ↑ marks an available upgrade") + "\n"
 
-	// Apply upgrades: same fixed-footer treatment as SettingsModel.View's
-	// Apply, spanning both columns - pushes whatever versions are picked
-	// above (either side) through the same install pipeline.
+	// Apply upgrades is a fixed footer, like the Apply of
+	// SettingsModel.View, across both columns. It sends the versions that
+	// are selected above (on either side) through the same install pipeline.
 	s += tui.RenderApplyBar(totalWidth, "Apply upgrades", m.Cursor == total)
 
 	if p.Saving {
