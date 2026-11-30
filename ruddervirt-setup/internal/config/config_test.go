@@ -354,7 +354,7 @@ func TestReconcileClusterVersions(t *testing.T) {
 			"versions.cdi":      "1.65.0",
 			"versions.multus":   "v4.3.118",
 		}}
-		changed := ReconcileClusterVersions(&cfg, versions)
+		changed := ReconcileClusterVersions(&cfg, versions, nil)
 		if !reflect.DeepEqual(changed, []string{"versions.multus", "versions.kubevirt"}) {
 			t.Fatalf("ReconcileClusterVersions changed %v, want [versions.multus versions.kubevirt]", changed)
 		}
@@ -367,15 +367,32 @@ func TestReconcileClusterVersions(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Versions.Aileron = "v0.0.70"
 		versions := VersionCache{ClusterVersions: map[string]string{"versions.aileron": "v0.0.63"}}
-		if changed := ReconcileClusterVersions(&cfg, versions); len(changed) != 0 {
+		if changed := ReconcileClusterVersions(&cfg, versions, nil); len(changed) != 0 {
 			t.Errorf("ReconcileClusterVersions changed %v, want nothing", changed)
+		}
+	})
+
+	t.Run("a late probe never undoes a selection of this session", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Versions.KubeOVN = "v1.15.35" // the operator just selected it
+		cfg.Versions.Multus = "4.3.204"
+		versions := VersionCache{ClusterVersions: map[string]string{
+			"versions.kubeovn": "v1.15.32",
+			"versions.multus":  "v4.3.118",
+		}}
+		changed := ReconcileClusterVersions(&cfg, versions, map[string]bool{"versions.kubeovn": true})
+		if !reflect.DeepEqual(changed, []string{"versions.multus"}) {
+			t.Errorf("ReconcileClusterVersions changed %v, want only [versions.multus]", changed)
+		}
+		if cfg.Versions.KubeOVN != "v1.15.35" {
+			t.Errorf("kube-ovn = %q, want the selected v1.15.35", cfg.Versions.KubeOVN)
 		}
 	})
 
 	t.Run("an empty cache is a no-op", func(t *testing.T) {
 		cfg := DefaultConfig()
 		before := cfg
-		if changed := ReconcileClusterVersions(&cfg, VersionCache{}); len(changed) != 0 {
+		if changed := ReconcileClusterVersions(&cfg, VersionCache{}, nil); len(changed) != 0 {
 			t.Errorf("ReconcileClusterVersions changed %v on an unreachable cluster, want nothing", changed)
 		}
 		if !reflect.DeepEqual(cfg, before) {
@@ -422,6 +439,23 @@ func TestKubeVirtCDILockWhileAwaitingAdoption(t *testing.T) {
 		}
 		if locked, _ := f.Locked(&cfg, VersionCache{}); locked {
 			t.Errorf("%s: locked with no adoption pending", key)
+		}
+	}
+}
+
+// TestComponentLockWithoutAbort: ruddervirt-setup does not upgrade a
+// component HelmChart whose failurePolicy is not abort, so the picker locks
+// and does not offer a version that Apply then refuses.
+func TestComponentLockWithoutAbort(t *testing.T) {
+	for key := range ComponentFieldKeys {
+		f := fieldByKey(t, key)
+		cfg := DefaultConfig()
+		locked, reason := f.Locked(&cfg, VersionCache{NotAbort: map[string]string{key: ""}})
+		if !locked || reason != "failurePolicy unset, not abort" {
+			t.Errorf("%s: Locked = %v %q, want true \"failurePolicy unset, not abort\"", key, locked, reason)
+		}
+		if locked, _ := f.Locked(&cfg, VersionCache{}); locked {
+			t.Errorf("%s: locked with failurePolicy abort", key)
 		}
 	}
 }

@@ -306,19 +306,19 @@ func TestApplyRuddervirtStorage(t *testing.T) {
 		{true, "ruddervirt-storage-profiles", "classes: false", "profiles: true"},
 	} {
 		t.Run(tc.release, func(t *testing.T) {
-			r, applied := recordApplies(nil)
+			f := newFakeCluster()
 			ch := make(chan exec.StepMsg, 100)
 			var err error
-			exectest.WithFakeRunner(r, func() {
+			r := f.run(t, func() {
 				err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", tc.profiles)
 			})
 			if err != nil {
 				t.Fatalf("applyRuddervirtStorage() err = %v, want nil", err)
 			}
-			if len(*applied) != 1 {
-				t.Fatalf("applied %d manifests, want 1", len(*applied))
+			if len(f.applied) != 1 {
+				t.Fatalf("applied %d manifests, want 1", len(f.applied))
 			}
-			got := (*applied)[0]
+			got := f.applied[0]
 			for _, want := range []string{"name: " + tc.release, `engine: "openebs"`, tc.wantClasses, tc.wantPro, "chartContent: H4sI"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("HelmChart does not contain %q:\n%s", want, got)
@@ -327,17 +327,55 @@ func TestApplyRuddervirtStorage(t *testing.T) {
 			if strings.Contains(got, "__") {
 				t.Errorf("HelmChart has a placeholder left:\n%s", got)
 			}
-			found := false
-			for _, c := range r.Calls {
-				if exectest.CmdContains("", strings.Fields(c), "wait", "job/helm-install-"+tc.release) {
-					found = true
-				}
-			}
-			if !found {
-				t.Errorf("no wait for job/helm-install-%s; calls = %v", tc.release, r.Calls)
+			// A new HelmChart waits for its new install Job.
+			if out := drain(ch); !strings.Contains(out, "Waiting for a new helm-install-"+tc.release+" job to complete") {
+				t.Errorf("no wait for the new helm-install-%s job; calls = %v\n%s", tc.release, r.Calls, out)
 			}
 		})
 	}
+
+	t.Run("a changed chart waits for the new job, not the old Complete one", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		f.run(t, func() { _ = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", false) })
+		_ = drain(ch)
+		// Another engine renders other bytes: the HelmChart changes.
+		ch = make(chan exec.StepMsg, 100)
+		before := f.jobUIDs["ruddervirt-storage"]
+		var err error
+		f.run(t, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "longhorn", false)
+		})
+		out := drain(ch)
+		if err != nil || f.jobUIDs["ruddervirt-storage"] != before+1 || !strings.Contains(out, "Waiting for a new helm-install-ruddervirt-storage job") {
+			t.Errorf("err = %v; want a wait for the replaced job:\n%s", err, out)
+		}
+	})
+
+	t.Run("an unchanged chart waits on the existing job", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		f.run(t, func() { _ = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", false) })
+		_ = drain(ch)
+		ch = make(chan exec.StepMsg, 100)
+		var err error
+		r := f.run(t, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", false)
+		})
+		out := drain(ch)
+		if err != nil || strings.Contains(out, "Waiting for a new") {
+			t.Errorf("err = %v; want no wait for a new job:\n%s", err, out)
+		}
+		found := false
+		for _, c := range r.Calls {
+			if exectest.CmdContains("", strings.Fields(c), "wait", "job/helm-install-ruddervirt-storage") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("no wait on job/helm-install-ruddervirt-storage; calls = %v", r.Calls)
+		}
+	})
 
 	t.Run("unknown engine applies nothing", func(t *testing.T) {
 		r, applied := recordApplies(nil)

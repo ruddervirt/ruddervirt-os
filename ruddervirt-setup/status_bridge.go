@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/config"
 	"ruddervirt-setup/internal/status"
 )
@@ -127,6 +128,8 @@ type clusterComponentVersionsMsg struct {
 	versions map[string]string
 	// awaitingAdoption is config.VersionCache.AwaitingAdoption.
 	awaitingAdoption map[string]bool
+	// notAbort is config.VersionCache.NotAbort.
+	notAbort map[string]string
 }
 
 // clusterComponentVersionsByFieldKey maps the probe result of
@@ -168,6 +171,19 @@ func awaitingAdoptionByFieldKey(v status.ClusterComponentVersions) map[string]bo
 	return out
 }
 
+// notAbortByFieldKey maps the failurePolicy result of the probe (by
+// HelmChart name) to config.SettingField keys, like
+// clusterComponentVersionsByFieldKey.
+func notAbortByFieldKey(v status.ClusterComponentVersions) map[string]string {
+	out := map[string]string{}
+	for key, comp := range config.ComponentFieldKeys {
+		if policy, ok := v.NotAbort[components.MustGet(comp).HelmChart]; ok {
+			out[key] = policy
+		}
+	}
+	return out
+}
+
 // fetchClusterComponentVersionsCmd reads the running version of each
 // cluster-wide component from the live cluster. It does not fail on errors,
 // and Init() starts it, like detectStabilizerCmd. If the API is not
@@ -179,6 +195,7 @@ func fetchClusterComponentVersionsCmd() tea.Cmd {
 		return clusterComponentVersionsMsg{
 			versions:         clusterComponentVersionsByFieldKey(v),
 			awaitingAdoption: awaitingAdoptionByFieldKey(v),
+			notAbort:         notAbortByFieldKey(v),
 		}
 	}
 }

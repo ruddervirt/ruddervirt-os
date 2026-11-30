@@ -306,6 +306,12 @@ type VersionCache struct {
 	// older ruddervirt-setup and has no HelmChart yet. ruddervirt-setup does
 	// not upgrade it, because stabilizer adopts it first. The field locks.
 	AwaitingAdoption map[string]bool
+	// NotAbort maps a component field key to the live spec.failurePolicy of
+	// its HelmChart, when that policy is not "abort" ("" means not set).
+	// ruddervirt-setup does not upgrade such a HelmChart, so the field
+	// locks. A multus HelmChart from an older ruddervirt-setup has no
+	// failurePolicy.
+	NotAbort map[string]string
 }
 
 // ComponentFieldKeys maps the SettingField key of each component that
@@ -334,12 +340,21 @@ func componentOptions(key string, c *Config, get func(*Config) string, versions 
 	return out
 }
 
-// awaitingAdoptionLocked locks the KubeVirt and CDI fields of a box whose
-// install has no HelmChart yet.
-func awaitingAdoptionLocked(key string) func(c *Config, versions VersionCache) (bool, string) {
+// componentLocked locks a component field when ruddervirt-setup cannot
+// upgrade its HelmChart: a KubeVirt or CDI install that has no HelmChart yet
+// (it waits for stabilizer adoption), or a HelmChart whose failurePolicy is
+// not abort. components.PlanVersionPatch refuses the second case, so the
+// picker does not offer a version that Apply then refuses.
+func componentLocked(key string) func(c *Config, versions VersionCache) (bool, string) {
 	return func(c *Config, versions VersionCache) (bool, string) {
 		if versions.AwaitingAdoption[key] {
 			return true, components.AwaitingAdoptionMessage
+		}
+		if policy, ok := versions.NotAbort[key]; ok {
+			if policy == "" {
+				policy = "unset"
+			}
+			return true, fmt.Sprintf("failurePolicy %s, not abort", policy)
 		}
 		return false, ""
 	}
@@ -643,6 +658,7 @@ var SettingFields = []SettingField{
 			c.Versions.KubeOVN = v
 			return nil
 		},
+		Locked: componentLocked("versions.kubeovn"),
 	},
 	{
 		Key: "versions.multus", Label: "Multus", UpdateScreen: true,
@@ -655,6 +671,7 @@ var SettingFields = []SettingField{
 			c.Versions.Multus = v
 			return nil
 		},
+		Locked: componentLocked("versions.multus"),
 	},
 	{
 		Key: "versions.kubevirt", Label: "KubeVirt", UpdateScreen: true,
@@ -666,7 +683,7 @@ var SettingFields = []SettingField{
 			c.Versions.KubeVirt = v
 			return nil
 		},
-		Locked: awaitingAdoptionLocked("versions.kubevirt"),
+		Locked: componentLocked("versions.kubevirt"),
 	},
 	{
 		Key: "versions.cdi", Label: "CDI", UpdateScreen: true,
@@ -678,7 +695,7 @@ var SettingFields = []SettingField{
 			c.Versions.CDI = v
 			return nil
 		},
-		Locked: awaitingAdoptionLocked("versions.cdi"),
+		Locked: componentLocked("versions.cdi"),
 	},
 	{
 		Key: "versions.aileron", Label: "Aileron", UpdateScreen: true,
@@ -771,31 +788,30 @@ func EffectiveVersion(f SettingField, cfg *Config, versions VersionCache) string
 	return clusterVersionFloor(f.Key, f.Get(cfg), versions)
 }
 
-// ReconcileClusterVersions raises each cluster-scoped version in cfg to the
-// version that the live cluster reports. It returns the keys that it
-// changed.
+// ReconcileClusterVersions moves each cluster-scoped version in cfg to the
+// version that the live cluster reports (clusterVersionFloor). It returns
+// the keys that it changed.
 //
-// It only raises values, and that is why it is safe. It repairs a node whose
-// configuration is older than an upgrade from another node. Without the
-// repair, that node applies an older version again and downgrades the
-// cluster. It cannot change a version that the operator just selected,
-// because that version is always >= the cluster version (the pickers start
-// at clusterVersionFloor). Thus a cluster probe is safe to apply at any
-// time.
+// For Aileron it only raises values. It repairs a node whose configuration
+// is older than an upgrade from another node. Without the repair, that node
+// applies an older version again and downgrades the cluster.
 //
-// The components that stabilizer also upgrades (ComponentFieldKeys) are
-// different: their configured value becomes the live spec.version, also
-// when it is lower than the configured one. The live HelmChart is the truth
-// for them. The probe runs once, when the menu starts, before the operator
-// selects a version.
+// The components that stabilizer also upgrades (ComponentFieldKeys) take
+// the live spec.version, also when it is lower than the configured one. The
+// live HelmChart is the truth for them.
+//
+// The cluster probe runs asynchronously, so it can return after the
+// operator selected a version. The keys in keep are the fields that the
+// operator changed in this session, and the function never changes them.
+// Thus a late probe cannot undo a selection.
 //
 // Callers save cfg when the returned slice is not empty. An empty slice
 // means that this node already agreed with the cluster, and nothing was
 // written.
-func ReconcileClusterVersions(cfg *Config, versions VersionCache) []string {
+func ReconcileClusterVersions(cfg *Config, versions VersionCache, keep map[string]bool) []string {
 	var changed []string
 	for _, f := range SettingFields {
-		if _, ok := versions.ClusterVersions[f.Key]; !ok {
+		if _, ok := versions.ClusterVersions[f.Key]; !ok || keep[f.Key] {
 			continue
 		}
 		current := f.Get(cfg)

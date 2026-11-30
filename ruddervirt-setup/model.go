@@ -238,6 +238,12 @@ type model struct {
 	// cachedAwaitingAdoption is config.VersionCache.AwaitingAdoption, from
 	// the same probe as cachedClusterVersions.
 	cachedAwaitingAdoption map[string]bool
+	// cachedNotAbort is config.VersionCache.NotAbort, from the same probe.
+	cachedNotAbort map[string]string
+	// operatorSelected holds the SettingField keys that the operator
+	// changed in this session. ReconcileClusterVersions never changes them,
+	// so a late cluster probe cannot undo a selection.
+	operatorSelected map[string]bool
 
 	// stabilizerAdopt is the sub-model of the "Adopt to ruddervirt.com"
 	// wizard (screenStabilizerAileronCheck to screenStabilizerAdopt). It
@@ -392,7 +398,17 @@ func (m model) versionCache() config.VersionCache {
 		ClusterJoinTarget:  m.cachedClusterJoinTarget,
 		ClusterVersions:    m.cachedClusterVersions,
 		AwaitingAdoption:   m.cachedAwaitingAdoption,
+		NotAbort:           m.cachedNotAbort,
 	}
+}
+
+// markOperatorSelected records that the operator changed the field key in
+// this session. See operatorSelected.
+func (m *model) markOperatorSelected(key string) {
+	if m.operatorSelected == nil {
+		m.operatorSelected = map[string]bool{}
+	}
+	m.operatorSelected[key] = true
 }
 
 // installCfg is the m.cfg that the install pipeline gets (both its plan and

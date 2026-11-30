@@ -35,6 +35,32 @@ var releaseWait = struct {
 	interval time.Duration
 }{180, 5 * time.Second}
 
+// installJobWait is the number of tries and the interval of
+// waitForNoActiveInstallJobs. It is a variable so that tests do not sleep.
+var installJobWait = struct {
+	attempts int
+	interval time.Duration
+}{120, 5 * time.Second}
+
+// waitForNoActiveInstallJobs waits until no helm-install-* Job in the
+// HelmChart namespace is active. A step that applied another HelmChart just
+// before (a storage engine, for example) can still have its install Job
+// running. The guards of PlanVersionPatch refuse a patch while any Job is
+// active, so wait for it here and do not fail at once. On a timeout it
+// returns nil: the caller reads the Jobs again, and the guard then explains
+// the refusal.
+func waitForNoActiveInstallJobs(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg) {
+	active, err := components.ActiveInstallJobs(componentKubectl)
+	if err != nil || len(active) == 0 {
+		return
+	}
+	_ = PollUntil(ch, wrap, fmt.Sprintf("Waiting for the running install jobs (%s) to finish", strings.Join(active, ", ")),
+		installJobWait.attempts, installJobWait.interval, func() bool {
+			active, err := components.ActiveInstallJobs(componentKubectl)
+			return err == nil && len(active) == 0
+		})
+}
+
 // waitForRelease waits until the install Job of c completed for version.
 // After a patch, helm-controller replaces the Job, so a wait on the Job name
 // alone can see the old Job that already completed.
@@ -63,6 +89,10 @@ const (
 //   - A HelmChart at an older version: send a merge patch of spec.version
 //     only, after the guards of components.PlanVersionPatch, then wait for
 //     the release.
+//   - A HelmChart at an older version whose failurePolicy is not abort: show
+//     a warning and change nothing. ruddervirt-setup does not upgrade such a
+//     HelmChart. A multus HelmChart from an older ruddervirt-setup has no
+//     failurePolicy, and the install steps must not fail on it each time.
 //
 // It never applies the manifest over an existing HelmChart, so valuesContent
 // and every other field that stabilizer or an operator set stay.
@@ -100,6 +130,16 @@ func ensureComponentVersion(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 		return componentUnchanged, nil
 	}
 
+	if state.FailurePolicy != "abort" {
+		policy := state.FailurePolicy
+		if policy == "" {
+			policy = "unset"
+		}
+		ch <- wrap(fmt.Sprintf("WARNING: the %s HelmChart has failurePolicy %s, not abort. A failed upgrade then runs helm uninstall, so ruddervirt-setup does not upgrade it. %s stays at %s, not %s. Set failurePolicy: abort on the box, or let stabilizer claim it.",
+			c.Key, policy, c.Key, live, target))
+		return componentUnchanged, nil
+	}
+
 	in := components.PatchInput{Component: c, State: state, Target: target}
 	if c.CRDsFrom != "" {
 		crds := components.MustGet(c.CRDsFrom)
@@ -114,6 +154,7 @@ func ensureComponentVersion(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 			}
 		}
 	}
+	waitForNoActiveInstallJobs(ch, wrap)
 	if in.ActiveJobs, err = components.ActiveInstallJobs(componentKubectl); err != nil {
 		return componentUnchanged, err
 	}
@@ -133,12 +174,22 @@ func ensureComponentVersion(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 // from a kubectl apply of an older ruddervirt-setup: its operator Deployment
 // exists, but it has no HelmChart. ruddervirt-setup then leaves it alone,
 // and stabilizer adopts it.
-func operatorInstalledWithoutChart(c components.Component) bool {
+//
+// Only a NotFound answer means "no operator". Any other kubectl error (a
+// timeout, an API or sudo error) is returned. Otherwise a kubectl-applied
+// install looks like a fresh cluster, and the full HelmChart goes over it.
+func operatorInstalledWithoutChart(c components.Component) (bool, error) {
 	if c.Adopt == nil || c.Adopt.OperatorDeployment == "" {
-		return false
+		return false, nil
 	}
-	_, err := componentKubectl("-n", c.Adopt.TargetNamespace, "get", "deployment", c.Adopt.OperatorDeployment)
-	return err == nil
+	out, err := componentKubectl("-n", c.Adopt.TargetNamespace, "get", "deployment", c.Adopt.OperatorDeployment)
+	if err == nil {
+		return true, nil
+	}
+	if isNotFoundOutput(out) {
+		return false, nil
+	}
+	return false, fmt.Errorf("read deployment %s/%s: %w: %s", c.Adopt.TargetNamespace, c.Adopt.OperatorDeployment, err, strings.TrimSpace(string(out)))
 }
 
 // helmChartCRDHasForceConflicts reports whether the HelmChart CRD of this
@@ -251,6 +302,65 @@ func jobUID(name string) (string, error) {
 		return "", fmt.Errorf("parse job %s: %w", name, err)
 	}
 	return j.Metadata.UID, nil
+}
+
+// objectGeneration returns metadata.generation of the object resource/name
+// in the HelmChart namespace. exists is false when the object does not
+// exist.
+func objectGeneration(resource, name string) (gen int64, exists bool, err error) {
+	out, err := componentKubectl("-n", components.HelmChartNamespace(), "get", resource, name, "-o", "json")
+	if err != nil {
+		if isNotFoundOutput(out) {
+			return 0, false, nil
+		}
+		return 0, false, fmt.Errorf("read %s %s: %w: %s", resource, name, err, strings.TrimSpace(string(out)))
+	}
+	var obj struct {
+		Metadata struct {
+			Generation int64 `json:"generation"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(out, &obj); err != nil {
+		return 0, false, fmt.Errorf("parse %s %s: %w", resource, name, err)
+	}
+	return obj.Metadata.Generation, true, nil
+}
+
+// applyAndWaitForJob runs apply, which applies the object resource/name (a
+// HelmChart or a HelmChartConfig), and then waits for the install Job
+// jobName that the change starts.
+//
+//   - The apply created the object or changed its spec (metadata.generation
+//     changed): helm-controller replaces the Job, so wait until a Job with a
+//     new UID is Complete. A wait on the Job name alone can see the old Job
+//     that already completed.
+//   - The apply changed nothing: helm-controller starts no new Job. Call
+//     unchanged (nil means do not wait), because a wait for a new Job never
+//     ends.
+func applyAndWaitForJob(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, resource, name, jobName string, apply, unchanged func() error) error {
+	before, existed, err := objectGeneration(resource, name)
+	if err != nil {
+		return err
+	}
+	oldUID, err := jobUID(jobName)
+	if err != nil {
+		return err
+	}
+	if err := apply(); err != nil {
+		return err
+	}
+	after, _, err := objectGeneration(resource, name)
+	if err != nil {
+		return err
+	}
+	if existed && after == before {
+		ch <- wrap(fmt.Sprintf("%s %s did not change.", resource, name))
+		if unchanged == nil {
+			return nil
+		}
+		return unchanged()
+	}
+	return waitForJobReplaced(ch, wrap, jobName, oldUID)
 }
 
 // waitForJobReplaced waits until helm-controller replaced the install Job

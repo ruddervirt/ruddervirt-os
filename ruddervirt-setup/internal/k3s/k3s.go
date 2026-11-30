@@ -619,10 +619,11 @@ func parseMasterNodes(out []byte, selector string) (masterNodes, error) {
 }
 
 // applyKubeOvn puts values into the placeholders of manifests/kube-ovn.yaml
-// and applies the HelmChart object that results. __KUBE_OVN_VERSION__ comes
-// from the Update screen, which uses the supported-versions.yaml allowlist
-// that maintainers edit by hand, like KubeVirt and CDI. It is not
-// downloaded.
+// and applies the HelmChart object that results. It runs only on a fresh
+// install. __KUBE_OVN_VERSION__ is a listed version of the stabilizer
+// catalog (internal/components/stabilizer-components.json), which the
+// Update screen pickers also offer, like Multus, KubeVirt, and CDI. It is
+// not downloaded.
 func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, version, podCIDR, podGateway, svcCIDR string) error {
 	return manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn.yaml", "kube-ovn", []manifests.Placeholder{
 		{Token: "__KUBE_OVN_VERSION__", Value: version},
@@ -807,29 +808,51 @@ func labelKubeOvnMasters(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg,
 //
 // First it makes masterNodes match the control-plane nodes, for a node that
 // joined (syncKubeOvnMasterNodes). Thus a version upgrade after it renders
-// the right ovn-central replica count. Then it patches spec.version only,
-// kube-ovn-crds first.
+// the right ovn-central replica count.
+//
+// Then it makes sure that the kube-ovn-crds HelmChart exists. A box that an
+// older ruddervirt-setup installed has none, and neither has a fresh install
+// that stopped before createKubeOvnCRDs or ran on a k3s without
+// spec.forceConflicts. The chart is created at the live kube-ovn release, so
+// no CRD changes. If it still does not exist, kube-ovn stays at its live
+// version with a warning, and the step does not fail: a node that joins
+// must not stop on it.
+//
+// Then it patches spec.version only, kube-ovn-crds first.
 func upgradeExistingKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin string, state components.HelmChartState, masters masterNodes, desired string) error {
 	if err := syncKubeOvnMasterNodes(ch, wrap, write, kubectlBin, state, masters); err != nil {
 		return err
 	}
 
 	kubeOvn := components.MustGet(components.KubeOVN)
-	if cmp, ok := components.CompareVersions(desired, state.Version); ok && cmp > 0 {
-		// helm never upgrades the crds/ of kube-ovn-v2, so move the
-		// kube-ovn-crds chart to the same release first. A missing
-		// kube-ovn-crds HelmChart is not created here: stabilizer adopts
-		// it, and the kube-ovn guard below then explains the wait.
-		crds := components.MustGet(components.KubeOVNCRDs)
-		if crdsTarget, ok := crds.Canonical(desired); ok {
-			crdsState, err := components.LoadHelmChart(componentKubectl, crds)
-			if err != nil {
+	crds := components.MustGet(components.KubeOVNCRDs)
+	crdsState, err := components.LoadHelmChart(componentKubectl, crds)
+	if err != nil {
+		return err
+	}
+	if !crdsState.Exists {
+		if _, ok := crds.Canonical(state.Version); !ok {
+			ch <- wrap(fmt.Sprintf("WARNING: kube-ovn-crds has no HelmChart, and no listed kube-ovn-crds version matches the live kube-ovn %s, so it was not created.", state.Version))
+		} else {
+			if err := createKubeOvnCRDs(ch, wrap, write, kubectlBin, state.Version); err != nil {
 				return err
 			}
-			if crdsState.Exists {
-				if _, err := ensureComponentVersion(ch, wrap, crds, crdsTarget, nil); err != nil {
-					return err
-				}
+			if crdsState, err = components.LoadHelmChart(componentKubectl, crds); err != nil {
+				return err
+			}
+		}
+	}
+
+	if cmp, ok := components.CompareVersions(desired, state.Version); ok && cmp > 0 {
+		if !crdsState.Exists {
+			ch <- wrap(fmt.Sprintf("WARNING: kube-ovn stays at %s, not %s: kube-ovn-crds has no HelmChart, so the CRDs of %s cannot be upgraded first.", state.Version, desired, desired))
+			return nil
+		}
+		// helm never upgrades the crds/ of kube-ovn-v2, so move the
+		// kube-ovn-crds chart to the same release first.
+		if crdsTarget, ok := crds.Canonical(desired); ok {
+			if _, err := ensureComponentVersion(ch, wrap, crds, crdsTarget, nil); err != nil {
+				return err
 			}
 		}
 	}
@@ -875,6 +898,7 @@ func syncKubeOvnMasterNodes(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 	if state.FailurePolicy != "abort" {
 		return fmt.Errorf("the kube-ovn HelmChart has failurePolicy %q, not abort. ruddervirt-setup does not start a kube-ovn upgrade on it", state.FailurePolicy)
 	}
+	waitForNoActiveInstallJobs(ch, wrap)
 	active, err := components.ActiveInstallJobs(componentKubectl)
 	if err != nil {
 		return err
@@ -886,24 +910,23 @@ func syncKubeOvnMasterNodes(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 		return err
 	}
 	kubeOvn := components.MustGet(components.KubeOVN)
-	oldUID, err := jobUID(kubeOvn.JobName())
-	if err != nil {
-		return err
-	}
 	if err := labelKubeOvnMasters(ch, wrap, kubectlBin, masters); err != nil {
 		return err
 	}
-	if err := applyKubeOvnConfig(ch, wrap, write, kubectlBin, masters.IPs); err != nil {
-		return err
-	}
-	if err := waitForJobReplaced(ch, wrap, kubeOvn.JobName(), oldUID); err != nil {
+	// When the live masterNodes cannot be read, the applied config can be
+	// the same as the live one. helm-controller then starts no new Job, so
+	// applyAndWaitForJob does not wait for one.
+	if err := applyAndWaitForJob(ch, wrap, "helmchartconfig.helm.cattle.io", "kube-ovn", kubeOvn.JobName(), func() error {
+		return applyKubeOvnConfig(ch, wrap, write, kubectlBin, masters.IPs)
+	}, nil); err != nil {
 		return err
 	}
 	return waitForKubeOvnHealthy(ch, wrap, kubectlBin)
 }
 
-// createKubeOvnCRDs creates the kube-ovn-crds HelmChart on a fresh install,
-// at the release of kube-ovn. The CRDs already exist from the crds/ of
+// createKubeOvnCRDs creates the kube-ovn-crds HelmChart at the release of
+// kube-ovn: on a fresh install, and in upgradeExistingKubeOvn on a box that
+// has no kube-ovn-crds HelmChart yet. The CRDs already exist from the crds/ of
 // kube-ovn-v2, so the chart takes them over and changes no CRD. The install
 // needs spec.forceConflicts. If this k3s does not have that field, the step
 // skips the chart with a warning, because the install would fail.
@@ -914,7 +937,7 @@ func createKubeOvnCRDs(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, w
 		return fmt.Errorf("kube-ovn-crds has no listed version for kube-ovn %s; listed: %v", kubeOvnVersion, crds.VersionStrings())
 	}
 	if !helmChartCRDHasForceConflicts() {
-		ch <- wrap("WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts, so the kube-ovn-crds HelmChart was not created. Upgrade k3s, then apply again.")
+		ch <- wrap("WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts, so the kube-ovn-crds HelmChart was not created, and kube-ovn cannot be upgraded. Upgrade k3s, then apply again.")
 		return nil
 	}
 	_, err := ensureComponentVersion(ch, wrap, crds, target, func(version string) error {
@@ -1084,9 +1107,15 @@ func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg
 		if err != nil {
 			return err
 		}
-		if !state.Exists && operatorInstalledWithoutChart(comp) {
-			ch <- wrap(fmt.Sprintf("%s was installed with kubectl apply and has no HelmChart: %s. Not changed.", kc.DisplayName, components.AwaitingAdoptionMessage))
-			continue
+		if !state.Exists {
+			kubectlApplied, err := operatorInstalledWithoutChart(comp)
+			if err != nil {
+				return err
+			}
+			if kubectlApplied {
+				ch <- wrap(fmt.Sprintf("%s was installed with kubectl apply and has no HelmChart: %s. Not changed.", kc.DisplayName, components.AwaitingAdoptionMessage))
+				continue
+			}
 		}
 		if _, err := ensureComponentVersion(ch, wrap, comp, version, func(target string) error {
 			ch <- wrap(fmt.Sprintf("Applying %s %s...", kc.DisplayName, target))
@@ -1106,6 +1135,13 @@ func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg
 // applyMultusStep creates the multus HelmChart on a fresh install, or
 // patches its spec.version. The catalog lists only the plain rke2-multus
 // line, so Canonical never returns a "+v" version.
+//
+// A box on the "+v" packaging (for example 4.3.204+v1.3436) moves to the
+// plain chart. That chart does not render the NetworkAttachmentDefinition
+// CRD, so the CRD leaves the multus release. Helm does not delete it,
+// because the "+v" chart sets helm.sh/resource-policy: keep on it
+// (templates/customResourceDefinition.yaml of rke2-multus 4.3.204+v1.3436).
+// applyMultusCRD runs first, so the multus-crd release owns it by then.
 func applyMultusStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, version string) error {
 	_, err := ensureComponentVersion(ch, wrap, components.MustGet(components.Multus), version, func(target string) error {
 		ch <- wrap("Applying multus...")
@@ -1199,16 +1235,20 @@ func applyRuddervirtStorage(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 		release += "-profiles"
 	}
 	ch <- wrap(fmt.Sprintf("Applying %s...", release))
-	if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "ruddervirt-storage-helmchart.yaml", release, []manifests.Placeholder{
-		{Token: "__RELEASE_NAME__", Value: release},
-		{Token: "__CHART_CONTENT__", Value: content},
-		{Token: "__ENGINE__", Value: engine},
-		{Token: "__CLASSES__", Value: strconv.FormatBool(!profiles)},
-		{Token: "__PROFILES__", Value: strconv.FormatBool(profiles)},
-	}); err != nil {
-		return err
-	}
-	return WaitForHelmInstallJob(ch, wrap, kubectlBin, "kube-system", "job/helm-install-"+release, release)
+	// When the chart or its values changed (after a self-update, for
+	// example), the old Complete Job can still exist right after the apply.
+	// applyAndWaitForJob waits for the new Job, not for the Job name.
+	return applyAndWaitForJob(ch, wrap, "helmchart.helm.cattle.io", release, "helm-install-"+release, func() error {
+		return manifests.RenderAndApply(ch, wrap, write, kubectlBin, "ruddervirt-storage-helmchart.yaml", release, []manifests.Placeholder{
+			{Token: "__RELEASE_NAME__", Value: release},
+			{Token: "__CHART_CONTENT__", Value: content},
+			{Token: "__ENGINE__", Value: engine},
+			{Token: "__CLASSES__", Value: strconv.FormatBool(!profiles)},
+			{Token: "__PROFILES__", Value: strconv.FormatBool(profiles)},
+		})
+	}, func() error {
+		return WaitForHelmInstallJob(ch, wrap, kubectlBin, "kube-system", "job/helm-install-"+release, release)
+	})
 }
 
 // applyStorageEngine applies the HelmChart files of engine

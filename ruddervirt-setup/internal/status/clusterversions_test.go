@@ -3,6 +3,7 @@
 package status
 
 import (
+	"reflect"
 	"testing"
 
 	"ruddervirt-setup/internal/exec/exectest"
@@ -47,7 +48,7 @@ func TestFetchClusterComponentVersionsIsUnreachableWithoutK3s(t *testing.T) {
 	if got.Reachable {
 		t.Error("FetchClusterComponentVersions().Reachable = true with k3s.service inactive")
 	}
-	if got != (ClusterComponentVersions{}) {
+	if !reflect.DeepEqual(got, ClusterComponentVersions{}) {
 		t.Errorf("FetchClusterComponentVersions() = %+v, want the zero value", got)
 	}
 }
@@ -60,13 +61,15 @@ func TestFetchClusterComponentVersionsReadsLiveHelmCharts(t *testing.T) {
 	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 		switch {
 		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "kube-ovn"):
-			return exectest.Outcome{Out: []byte("v1.15.32")}
+			return exectest.Outcome{Out: []byte("v1.15.32\tabort")}
 		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "multus"):
-			return exectest.Outcome{Out: []byte("4.3.204+v1.3436\n")}
+			// A multus HelmChart from an older ruddervirt-setup: no
+			// failurePolicy.
+			return exectest.Outcome{Out: []byte("4.3.204+v1.3436\t\n")}
 		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "kubevirt"):
 			return exectest.Outcome{Err: exectest.ErrFake}
 		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "cdi"):
-			return exectest.Outcome{Out: []byte("1.65.0")}
+			return exectest.Outcome{Out: []byte("1.65.0\tabort")}
 		case exectest.CmdContains(name, args, "get", "kubevirt", "kubevirt"):
 			return exectest.Outcome{Out: []byte("v1.9.1")}
 		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "aileron"):
@@ -79,8 +82,9 @@ func TestFetchClusterComponentVersionsReadsLiveHelmCharts(t *testing.T) {
 	want := ClusterComponentVersions{
 		Reachable: true, KubeOVN: "v1.15.32", Multus: "4.3.204+v1.3436", KubeVirt: "v1.9.1", CDI: "1.65.0", Aileron: "v0.0.63",
 		KubeVirtAwaitingAdoption: true,
+		NotAbort:                 map[string]string{"multus": ""},
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("FetchClusterComponentVersions() = %+v, want %+v", got, want)
 	}
 }

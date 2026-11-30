@@ -51,6 +51,14 @@ type ClusterComponentVersions struct {
 	// not adopted it yet. KubeVirt and CDI then hold the operator version.
 	KubeVirtAwaitingAdoption bool
 	CDIAwaitingAdoption      bool
+
+	// NotAbort holds the HelmChart name (kube-ovn, multus, kubevirt, cdi)
+	// of each component HelmChart whose spec.failurePolicy is not "abort".
+	// ruddervirt-setup does not upgrade such a HelmChart (see
+	// components.PlanVersionPatch). A multus HelmChart from an older
+	// ruddervirt-setup has no failurePolicy. The value is the live policy,
+	// "" when it is not set.
+	NotAbort map[string]string
 }
 
 // clusterVersionTag runs a non-interactive `kubectl get ... -o jsonpath=...`
@@ -77,16 +85,33 @@ func clusterVersionTag(kubectlBin string, args ...string) string {
 
 // clusterHelmChartVersion returns spec.version of the HelmChart
 // kube-system/name, with only whitespace removed. It is "" when the
-// HelmChart is missing or the API cannot be read.
-func clusterHelmChartVersion(kubectlBin, name string) string {
+// HelmChart is missing or the API cannot be read. When the HelmChart exists
+// and its spec.failurePolicy is not "abort", it also records the policy in
+// v.NotAbort.
+func clusterHelmChartVersion(kubectlBin, name string, v *ClusterComponentVersions) string {
 	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
 	defer cancel()
 	out, err := exec.RunNonInteractive(ctx, kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", name,
-		"-o", "jsonpath={.spec.version}").Output()
+		"-o", `jsonpath={.spec.version}{"\t"}{.spec.failurePolicy}`).Output()
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	version, policy := parseHelmChartVersionPolicy(string(out))
+	if version != "" && policy != "abort" {
+		if v.NotAbort == nil {
+			v.NotAbort = map[string]string{}
+		}
+		v.NotAbort[name] = policy
+	}
+	return version
+}
+
+// parseHelmChartVersionPolicy splits the "version<TAB>failurePolicy" output
+// of clusterHelmChartVersion. It is separate, so tests do not need a
+// cluster.
+func parseHelmChartVersionPolicy(out string) (version, policy string) {
+	version, policy, _ = strings.Cut(out, "\t")
+	return strings.TrimSpace(version), strings.TrimSpace(policy)
 }
 
 // normalizeVersionTag removes whitespace from a jsonpath result and adds the
@@ -130,8 +155,8 @@ func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 	// version from the stabilizer catalog, for example "1.9.1+fix.1" or
 	// "4.3.204". It is the declared version, not the rolled-out version, on
 	// purpose: it is the value that the next change starts from.
-	v.KubeOVN = clusterHelmChartVersion(kubectlBin, "kube-ovn")
-	v.Multus = clusterHelmChartVersion(kubectlBin, "multus")
+	v.KubeOVN = clusterHelmChartVersion(kubectlBin, "kube-ovn", &v)
+	v.Multus = clusterHelmChartVersion(kubectlBin, "multus", &v)
 	v.Aileron = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "aileron",
 		"-o", "jsonpath={.spec.version}")
 
@@ -140,13 +165,13 @@ func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 	// no HelmChart until stabilizer adopts them. Then the operator CR is the
 	// only source of the running version. The resource names are the same
 	// as in the readiness probes in status.go.
-	v.KubeVirt = clusterHelmChartVersion(kubectlBin, "kubevirt")
+	v.KubeVirt = clusterHelmChartVersion(kubectlBin, "kubevirt", &v)
 	if v.KubeVirt == "" {
 		v.KubeVirt = clusterVersionTag(kubectlBin, "-n", "kubevirt", "get", "kubevirt", "kubevirt",
 			"-o", "jsonpath={.status.observedKubeVirtVersion}")
 		v.KubeVirtAwaitingAdoption = v.KubeVirt != ""
 	}
-	v.CDI = clusterHelmChartVersion(kubectlBin, "cdi")
+	v.CDI = clusterHelmChartVersion(kubectlBin, "cdi", &v)
 	if v.CDI == "" {
 		v.CDI = clusterVersionTag(kubectlBin, "get", "cdi", "cdi",
 			"-o", "jsonpath={.status.observedVersion}")

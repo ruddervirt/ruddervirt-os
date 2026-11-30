@@ -51,19 +51,23 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case clusterComponentVersionsMsg:
 		m.cachedClusterVersions = msg.versions
 		m.cachedAwaitingAdoption = msg.awaitingAdoption
-		// Raise the configuration of this node to the versions that the
-		// cluster runs. config.ReconcileClusterVersions only raises values.
-		// Thus it can repair a node whose configuration is older than an
-		// upgrade from another node. Without the repair, that node applies
-		// its older version again on its next Apply and downgrades the
-		// cluster. It never undoes a version that the operator just
-		// selected.
+		m.cachedNotAbort = msg.notAbort
+		// Move the configuration of this node to the versions that the
+		// cluster runs. Aileron only moves up. The components that
+		// stabilizer also upgrades take the live HelmChart version, also
+		// when it is lower. Thus a node whose configuration is older than an
+		// upgrade from another node does not apply its older version again
+		// on its next Apply.
+		//
+		// The probe runs asynchronously, so the operator can select a
+		// version before it returns. The keys in m.operatorSelected are not
+		// changed, so the probe never undoes that selection.
 		//
 		// It shows no message, and a failure is not an error. It only moves
-		// a value toward the version that is already installed, so the
-		// operator has nothing to confirm. A failed save only means that the
-		// next start merges again.
-		if changed := config.ReconcileClusterVersions(&m.cfg, m.versionCache()); len(changed) > 0 {
+		// a value to the version that is already installed, so the operator
+		// has nothing to confirm. A failed save only means that the next
+		// start merges again.
+		if changed := config.ReconcileClusterVersions(&m.cfg, m.versionCache(), m.operatorSelected); len(changed) > 0 {
 			return m, reconcileClusterVersionsCmd(m.cfg)
 		}
 		return m, nil
@@ -862,6 +866,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.settingsError = err.Error()
 						return m, nil
 					}
+					m.markOperatorSelected(field.Key)
 					m.settings.Picking = false
 					m.settingsSaving = true
 					m.settingsError = ""
@@ -1025,6 +1030,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.settingsError = err.Error()
 						return m, nil
 					}
+					m.markOperatorSelected(field.Key)
 					m.settings.Editing = false
 					m.settingsSaving = true
 					m.settingsError = ""
@@ -1068,6 +1074,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.settingsError = err.Error()
 						return m, nil
 					}
+					m.markOperatorSelected(field.Key)
 					m.update.Picking = false
 					m.settingsSaving = true
 					m.settingsError = ""
