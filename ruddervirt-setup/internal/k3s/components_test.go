@@ -674,7 +674,7 @@ func TestInstallKubeOvnPutsMasterNodesInTheHelmChartConfig(t *testing.T) {
 func TestUpgradeExistingKubeOvn(t *testing.T) {
 	masters := masterNodes{IPs: []string{"10.0.0.1"}, Selector: "node-role.kubernetes.io/control-plane"}
 	joined := masterNodes{IPs: []string{"10.0.0.1", "10.0.0.2"}, Selector: masters.Selector}
-	upgrade := func(t *testing.T, f *fakeCluster, m masterNodes, desired string) (error, string) {
+	upgrade := func(t *testing.T, f *fakeCluster, m masterNodes, desired string) (string, error) {
 		t.Helper()
 		ch := make(chan exec.StepMsg, 200)
 		var err error
@@ -682,14 +682,14 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 			state, _ := components.LoadHelmChart(componentKubectl, components.MustGet(components.KubeOVN))
 			err = upgradeExistingKubeOvn(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", state, m, desired)
 		})
-		return err, drain(ch)
+		return drain(ch), err
 	}
 
 	t.Run("same masters: patches kube-ovn-crds, then kube-ovn, and applies nothing", func(t *testing.T) {
 		f := newFakeCluster()
 		f.add(components.KubeOVN, "v1.15.32", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
 		f.add(components.KubeOVNCRDs, "1.15.32", "abort")
-		if err, _ := upgrade(t, f, masters, "v1.15.35"); err != nil {
+		if _, err := upgrade(t, f, masters, "v1.15.35"); err != nil {
 			t.Fatalf("upgradeExistingKubeOvn() err = %v", err)
 		}
 		if got, want := strings.Join(f.events, "|"), "label|patch kube-ovn-crds|patch kube-ovn"; got != want {
@@ -705,7 +705,7 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 		f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
 		f.add(components.KubeOVNCRDs, "1.15.35", "abort")
 		f.jobUIDs["kube-ovn"] = 1
-		err, out := upgrade(t, f, joined, "v1.15.35")
+		out, err := upgrade(t, f, joined, "v1.15.35")
 		if err != nil {
 			t.Fatalf("upgradeExistingKubeOvn() err = %v\n%s", err, out)
 		}
@@ -728,7 +728,7 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 		f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
 		f.add(components.KubeOVNCRDs, "1.15.35", "abort")
 		f.configs["kube-ovn"] = "\n    masterNodes: [\"10.0.0.1\", \"10.0.0.2\"]"
-		if err, _ := upgrade(t, f, joined, "v1.15.35"); err != nil {
+		if _, err := upgrade(t, f, joined, "v1.15.35"); err != nil {
 			t.Fatalf("upgradeExistingKubeOvn() err = %v", err)
 		}
 		if got := strings.Join(f.events, "|"); got != "label" {
@@ -739,7 +739,7 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 	t.Run("an older box gets kube-ovn-crds at the live release, then upgrades", func(t *testing.T) {
 		f := newFakeCluster()
 		f.add(components.KubeOVN, "v1.15.32", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
-		if err, out := upgrade(t, f, masters, "v1.15.35"); err != nil {
+		if out, err := upgrade(t, f, masters, "v1.15.35"); err != nil {
 			t.Fatalf("upgradeExistingKubeOvn() err = %v\n%s", err, out)
 		}
 		if got, want := strings.Join(f.events, "|"), "label|chart kube-ovn-crds|patch kube-ovn-crds|patch kube-ovn"; got != want {
@@ -754,7 +754,7 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 		f := newFakeCluster()
 		f.noForce = true
 		f.add(components.KubeOVN, "v1.15.32", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
-		err, out := upgrade(t, f, masters, "v1.15.35")
+		out, err := upgrade(t, f, masters, "v1.15.35")
 		if err != nil {
 			t.Fatalf("upgradeExistingKubeOvn() err = %v, want a warning and no error", err)
 		}
@@ -774,7 +774,7 @@ func TestUpgradeExistingKubeOvn(t *testing.T) {
 			f := newFakeCluster()
 			f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
 			setup(f)
-			if err, _ := upgrade(t, f, joined, "v1.15.35"); err == nil {
+			if _, err := upgrade(t, f, joined, "v1.15.35"); err == nil {
 				t.Errorf("%s: err = nil, want a refusal", name)
 			}
 			if len(f.events) != 0 {
