@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 )
 
 // StepMsg replaces tea.Msg of bubbletea, so this package does not import
@@ -59,6 +60,20 @@ func (realRunner) CombinedOutputWithStdin(ctx context.Context, stdin io.Reader, 
 	return cmd.CombinedOutput()
 }
 
+// cancelDrainPeriod is the time that Stream keeps reading output after a
+// cancelled command exited. It is a variable so that tests can change it.
+var cancelDrainPeriod = time.Second
+
+// Stream sends each output line of the command to lines, and returns the
+// result of the command.
+//
+// A child process that the command started (for example the root child of
+// sudo, or a background job of a script) can keep the write end of the pipe
+// open after the command exited. The read then never sees EOF. WaitDelay of
+// os/exec does not help, because Stream owns the pipe. Thus, after a cancel,
+// Stream waits until the command exits, reads the output that is left for
+// cancelDrainPeriod, and then stops reading. Without a cancel, it reads
+// until EOF, as before.
 func (realRunner) Stream(ctx context.Context, lines chan<- string, name string, args ...string) error {
 	cmd := command(ctx, name, args...)
 	pr, pw, err := os.Pipe()
@@ -73,12 +88,30 @@ func (realRunner) Stream(ctx context.Context, lines chan<- string, name string, 
 		return err
 	}
 	pw.Close()
+
+	waitErr := make(chan error, 1)
+	go func() { waitErr <- cmd.Wait() }()
+	readDone := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		err := <-waitErr
+		result <- err
+		if ctx.Err() != nil {
+			select {
+			case <-readDone:
+			default:
+				_ = pr.SetReadDeadline(time.Now().Add(cancelDrainPeriod))
+			}
+		}
+	}()
+
 	scanner := bufio.NewScanner(pr)
 	for scanner.Scan() {
 		lines <- scanner.Text()
 	}
+	close(readDone)
 	pr.Close()
-	return cmd.Wait()
+	return <-result
 }
 
 // SudoArgs puts sudo before name and args. The sudo is interactive, or "sudo
