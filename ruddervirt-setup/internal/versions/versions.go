@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 // Package versions parses and compares strict vMAJOR.MINOR.PATCH tags. It
-// also loads supported-versions.yaml, the allowlist of versions that
-// maintainers edit by hand. The KubeVirt and CDI logic (manifest download,
-// CRD checks) is in internal/kubevirt.
+// also loads supported-versions.yaml. For KubeVirt, CDI, kube-ovn, and
+// Multus, that file is a copy of the version lists of the stabilizer catalog
+// (internal/components), and a test makes sure that the two agree. Those
+// versions are chart versions, so use components.ParseVersion for them, not
+// ParseSemver.
 package versions
 
 import (
 	_ "embed"
 	"fmt"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -22,10 +23,11 @@ var supportedVersionsYAML []byte
 
 // supportedVersionsFile is the shape of supported-versions.yaml.
 type supportedVersionsFile struct {
-	KubeVirt []string `yaml:"kubevirt"`
-	CDI      []string `yaml:"cdi"`
-	KubeOVN  []string `yaml:"kubeovn"`
-	Multus   []string `yaml:"multus"`
+	KubeVirt    []string `yaml:"kubevirt"`
+	CDI         []string `yaml:"cdi"`
+	KubeOVNCRDs []string `yaml:"kubeovn_crds"`
+	KubeOVN     []string `yaml:"kubeovn"`
+	Multus      []string `yaml:"multus"`
 }
 
 // SupportedVersions is parsed once at startup from the embedded
@@ -85,26 +87,6 @@ func CompareSemver(a, b string) (int, bool) {
 		return pa.minor - pb.minor, true
 	}
 	return pa.patch - pb.patch, true
-}
-
-// SupportedVersionsAtLeast returns the entries of all that are >= floor,
-// newest first, so that the picker never offers a downgrade. floor is the
-// configured value, not the installed version. Before the first install,
-// there is no installed version, and that check would do nothing.
-func SupportedVersionsAtLeast(all []string, floor string) []string {
-	var available []string
-	for _, v := range all {
-		cmp, ok := CompareSemver(v, floor)
-		if ok && cmp < 0 {
-			continue
-		}
-		available = append(available, v)
-	}
-	sort.SliceStable(available, func(i, j int) bool {
-		cmp, ok := CompareSemver(available[i], available[j])
-		return ok && cmp > 0
-	})
-	return available
 }
 
 // NewerVersion returns the newer of the strict-semver tags a and b. An empty

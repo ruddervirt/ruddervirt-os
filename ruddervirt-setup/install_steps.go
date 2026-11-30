@@ -267,11 +267,6 @@ var installSteps = []installsteps.Step{
 		Plan:  planK3sInstall,
 	},
 	{
-		Label: "Downloading KubeVirt/CDI manifests",
-		Run:   downloadKubeVirtCDIManifestsStep,
-		Plan:  planKubeVirtCDIDownload,
-	},
-	{
 		Label: "Rendering k3s config",
 		Run:   renderK3sConfigStep,
 		Plan:  planRenderK3sConfig,

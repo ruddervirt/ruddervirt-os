@@ -1,0 +1,32 @@
+# The masterNodes value of kube-ovn, in a k3s HelmChartConfig. The k3s
+# helm-controller passes the valuesContent of a HelmChartConfig after the
+# valuesContent of the HelmChart with the same name and namespace. Helm
+# replaces a list, so masterNodes here replaces the list in the HelmChart.
+#
+# Why a separate object: masterNodes sets the ovn-central replica count and
+# NODE_IPS, the OVN raft members, so it must change when a control-plane node
+# joins. Stabilizer shares the kube-ovn HelmChart and changes its
+# spec.version, and ruddervirt-setup never rewrites the valuesContent of that
+# HelmChart. ruddervirt-setup owns this HelmChartConfig alone. Stabilizer
+# never writes it.
+#
+# A change of this object starts a new helm-install-kube-ovn job (a helm
+# upgrade at the same chart version), because helm-controller hashes it into
+# the job.
+#
+# Set only valuesContent here. A HelmChartConfig can also override
+# failurePolicy, serverSideApply, and forceConflicts of the HelmChart. That
+# would undercut the failurePolicy: abort guard of stabilizer and of the
+# ruddervirt-setup menu. A test fails if this file sets another spec field.
+#
+# applyKubeOvnConfig (internal/k3s/k3s.go) puts in the IPv4 InternalIP of each
+# control-plane node.
+---
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: kube-ovn
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    masterNodes: [__MASTER_NODES__]

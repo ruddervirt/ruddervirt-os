@@ -10,7 +10,9 @@ spec:
   targetNamespace: rook-ceph
   createNamespace: true
   version: v1.18.8
-  # The overlays set the cluster-specific values through spec.set.
+  # spec.set at the end of this file sets the cluster-specific values.
+  # The comments inside valuesContent say "overlay" for spec.set. Do not
+  # edit them: they are part of the spec, and a change starts a Helm upgrade.
   valuesContent: |-
     # Cluster name
     clusterName: rook-ceph
@@ -201,3 +203,34 @@ spec:
         tls: []
         annotations:
           tailscale.com/funnel: "false"
+  # Cluster-specific values. spec.set has priority over valuesContent.
+  set:
+    # Single node: only 1 MON is necessary.
+    cephClusterSpec.mon.count: 1
+    cephClusterSpec.mon.allowMultiplePerNode: "true"
+
+    # Storage: only the NVMe devices that are listed.
+    cephClusterSpec.storage.useAllNodes: "true"
+    cephClusterSpec.storage.useAllDevices: "true"
+
+    # cephClusterSpec.storage.nodes[0].name: "your-k3s-node-name"
+    # cephClusterSpec.storage.nodes[0].devices[0].name: "nvme0n1"
+    # cephClusterSpec.storage.nodes[0].devices[1].name: "nvme1n1"
+    # cephClusterSpec.storage.nodes[0].devices[2].name: "nvme2n1"
+    # cephClusterSpec.storage.nodes[0].devices[3].name: "nvme3n1"
+
+    # Lower OSD resources for a single node with many OSDs.
+    cephClusterSpec.resources.osd.requests.memory: "1Gi"
+    cephClusterSpec.resources.osd.limits.memory: "2Gi"
+
+    # Block pool: use the OSD failure domain for a single node (valuesContent
+    # uses host), and use 1 replica (valuesContent uses 2). With a single OSD, size 2
+    # can never be satisfied, and the pool stays degraded.
+    # manifests/longhorn-helmchart.yaml has the same
+    # single-node replica override.
+    cephBlockPools[0].spec.failureDomain: "osd"
+    cephBlockPools[0].spec.replicated.size: "1"
+
+    # Dashboard ingress
+    # ingress.dashboard.host.name: "your-k3s-cluster-name-ceph"
+    # ingress.dashboard.tls[0].hosts[0]: "your-k3s-cluster-name-ceph"

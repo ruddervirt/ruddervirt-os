@@ -1,0 +1,37 @@
+# This installs CDI through the built-in helm-controller of k3s. The chart
+# is the repackage of the upstream kubevirt/containerized-data-importer release in
+# github.com/ruddervirt/helmcharts (see docs/kubevirt-cdi.md there). It
+# renders the upstream manifests with the upstream names, images, and
+# namespace.
+#
+# The code uses this file only to create the HelmChart on a fresh install.
+# It replaces __CDI_VERSION__ with a chart version from the stabilizer
+# catalog (internal/components/stabilizer-components.json), for example
+# "1.65.0". When the HelmChart exists, ruddervirt-setup sends a merge
+# patch of spec.version only, and never applies this file over it.
+# Stabilizer changes the same field. The live spec.version is the truth.
+#
+# An install that an older ruddervirt-setup made with kubectl apply has no
+# HelmChart. ruddervirt-setup leaves it alone, and stabilizer adopts it.
+#
+# takeOwnership: true -> Helm adopts objects with the same names, like the
+#                        HelmChart that stabilizer creates on adoption.
+# failurePolicy: abort -> helm-controller never uninstalls a failed release.
+#                        It stops and keeps the resources.
+#
+# Do not set featureGates in valuesContent. Aileron patches them into the CR
+# at runtime, and Helm leaves fields alone that the chart does not render.
+# Every resource of the chart has helm.sh/resource-policy: keep, so a delete
+# of this HelmChart does not remove CDI or any VM.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: cdi
+  namespace: kube-system
+spec:
+  chart: oci://ghcr.io/ruddervirt/charts/cdi
+  version: __CDI_VERSION__
+  targetNamespace: cdi
+  createNamespace: true
+  takeOwnership: true
+  failurePolicy: abort

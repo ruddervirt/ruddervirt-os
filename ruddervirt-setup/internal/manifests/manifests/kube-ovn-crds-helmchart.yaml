@@ -1,0 +1,33 @@
+# This installs the Kube-OVN CRDs through the built-in helm-controller of
+# k3s. The chart is a repackage of the crds/ directory of the kube-ovn-v2
+# chart, in templates/, in github.com/ruddervirt/helmcharts. helm never
+# upgrades a crds/ directory, so a kube-ovn upgrade alone keeps the CRDs of
+# the first install. This chart carries the CRDs of each release.
+#
+# ApplyKubeOvnStep creates this HelmChart once, on a fresh install, after
+# kube-ovn is healthy. Then the CRDs already exist from the crds/ of
+# kube-ovn-v2, and this chart takes them over at the same release. The code
+# puts in the catalog version (internal/components/stabilizer-components.json)
+# that matches the kube-ovn version, for example "1.15.35" for "v1.15.35".
+# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# spec.version only, before it patches kube-ovn.
+#
+# takeOwnership: true  -> Helm adopts the CRDs that the kube-ovn chart made.
+# forceConflicts: true -> the live CRDs have other field managers (helm from
+#                         the crds/ of kube-ovn-v2). Without forcing, the
+#                         server-side apply of helm-controller fails.
+# failurePolicy: abort -> helm-controller never uninstalls a failed release.
+#
+# CRDs are cluster-scoped. targetNamespace holds only the release Secret.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: kube-ovn-crds
+  namespace: kube-system
+spec:
+  chart: oci://ghcr.io/ruddervirt/charts/kube-ovn-crds
+  version: __KUBE_OVN_CRDS_VERSION__
+  targetNamespace: kube-system
+  takeOwnership: true
+  forceConflicts: true
+  failurePolicy: abort

@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"gopkg.in/yaml.v3"
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/k3s"
 )
 
@@ -53,14 +54,23 @@ func init() {
 	}
 	for _, v := range []struct{ name, value string }{
 		{"aileron", dv.Aileron},
-		{"kubevirt", dv.KubeVirt},
-		{"cdi", dv.CDI},
 		{"stabilizer", dv.Stabilizer},
-		{"kubeovn", dv.KubeOVN},
-		{"multus", dv.Multus},
 	} {
 		if _, ok := ParseSemver(v.value); !ok {
 			panic(fmt.Sprintf("ruddervirt-setup/internal/versions/default-versions.yaml: %s version %q doesn't match vMAJOR.MINOR.PATCH", v.name, v.value))
+		}
+	}
+	// The component versions are chart versions from the stabilizer catalog,
+	// for example "1.9.1+fix.1" or "4.3.204", so they use the grammar of
+	// stabilizer.
+	for _, v := range []struct{ name, value string }{
+		{"kubevirt", dv.KubeVirt},
+		{"cdi", dv.CDI},
+		{"kubeovn", dv.KubeOVN},
+		{"multus", dv.Multus},
+	} {
+		if _, ok := components.ParseVersion(v.value); !ok {
+			panic(fmt.Sprintf("ruddervirt-setup/internal/versions/default-versions.yaml: %s version %q is not a chart version", v.name, v.value))
 		}
 	}
 

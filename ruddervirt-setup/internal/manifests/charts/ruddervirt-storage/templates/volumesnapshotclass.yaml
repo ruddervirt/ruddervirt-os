@@ -1,0 +1,41 @@
+{{- /*
+The VolumeSnapshotClass of the engine. The snapshot-controller HelmChart
+installs the VolumeSnapshot CRDs before the engine. PrepareK3sStep in
+internal/k3s/k3s.go installs this release after the engine is ready.
+*/}}
+{{- if .Values.classes }}
+{{- if eq .Values.engine "openebs" }}
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: openebs-lvm
+  annotations:
+    helm.sh/resource-policy: keep
+driver: local.csi.openebs.io
+deletionPolicy: Delete
+{{- else if eq .Values.engine "longhorn" }}
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: longhorn
+  annotations:
+    helm.sh/resource-policy: keep
+driver: driver.longhorn.io
+deletionPolicy: Delete
+parameters:
+  type: snap
+{{- else if eq .Values.engine "rook-ceph" }}
+apiVersion: snapshot.storage.k8s.io/v1
+kind: VolumeSnapshotClass
+metadata:
+  name: rook-ceph-block
+  annotations:
+    helm.sh/resource-policy: keep
+driver: rook-ceph.rbd.csi.ceph.com
+parameters:
+  clusterID: rook-ceph
+  csi.storage.k8s.io/snapshotter-secret-name: rook-csi-rbd-provisioner
+  csi.storage.k8s.io/snapshotter-secret-namespace: rook-ceph
+deletionPolicy: Delete
+{{- end }}
+{{- end }}

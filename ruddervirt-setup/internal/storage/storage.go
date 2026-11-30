@@ -148,7 +148,7 @@ var EngineProbeOrder = []string{"openebs", "longhorn", "rook-ceph"}
 
 // MetalNodeLabel is the node label that the CSI node plugin of each storage
 // engine selects. openebs and longhorn use nodeSelector, and rook-ceph uses
-// nodeAffinity (see internal/manifests/manifests/*/base).
+// nodeAffinity (see internal/manifests/manifests/*-helmchart.yaml).
 //
 // A node without the label joins the cluster and runs workloads with no
 // problem. But it gets no CSI node plugin, so it can never hold VM storage.
@@ -234,8 +234,8 @@ func PrepareStorageDevice(engine string, ch chan<- exec.StepMsg, wrap func(line 
 
 	switch engine {
 	case "rook-ceph":
-		// Rook-Ceph finds the raw partition itself (see the useAllDevices
-		// patch in manifests/rook-ceph/overlays/ruddervirt).
+		// Rook-Ceph finds the raw partition itself (see useAllDevices in
+		// spec.set of manifests/rook-ceph-cluster-helmchart.yaml).
 		ch <- wrap("Rook-Ceph uses the raw device. The device needs no preparation.")
 	case "longhorn":
 		device, err := storagePartitionPath()

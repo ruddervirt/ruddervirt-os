@@ -27,8 +27,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/exec"
-	"ruddervirt-setup/internal/kubevirt"
 	"ruddervirt-setup/internal/manifests"
 	"ruddervirt-setup/internal/multus"
 	"ruddervirt-setup/internal/network"
@@ -213,7 +213,7 @@ func InstallK3sStep(version string, ch chan<- exec.StepMsg, wrap func(line strin
 		strings.ReplaceAll(version, "+", "%2B"),
 	)
 
-	if err := DownloadToPrivilegedPath(url, destPath, 0755); err != nil {
+	if err := downloadToPrivilegedPath(url, destPath, 0755); err != nil {
 		return err
 	}
 
@@ -254,7 +254,7 @@ func DownloadFile(url, destPath string) error {
 	return err
 }
 
-// DownloadToPrivilegedPath downloads url to a local temporary file, sets its
+// downloadToPrivilegedPath downloads url to a local temporary file, sets its
 // mode to mode, and moves it to destPath with exec.RunPrivileged. It is for
 // paths in a directory that root owns and that the user of the TUI cannot
 // write to.
@@ -262,9 +262,8 @@ func DownloadFile(url, destPath string) error {
 // It is safe only because the install steps run one after the other (see the
 // stepDoneMsg handling in launchStep and Update), and the base names of
 // destPath are never the same in parallel calls. If either of these changes,
-// use os.CreateTemp. It is exported, because kubevirt_bridge.go in package
-// main gives it to internal/kubevirt.
-func DownloadToPrivilegedPath(url, destPath string, mode os.FileMode) error {
+// use os.CreateTemp.
+func downloadToPrivilegedPath(url, destPath string, mode os.FileMode) error {
 	tmpPath := filepath.Join(os.TempDir(), filepath.Base(destPath))
 	if err := DownloadFile(url, tmpPath); err != nil {
 		return err
@@ -624,17 +623,24 @@ func parseMasterNodes(out []byte, selector string) (masterNodes, error) {
 // from the Update screen, which uses the supported-versions.yaml allowlist
 // that maintainers edit by hand, like KubeVirt and CDI. It is not
 // downloaded.
-func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, version, podCIDR, podGateway, svcCIDR string, masterIPs []string) error {
-	quoted := make([]string, len(masterIPs))
-	for i, ip := range masterIPs {
-		quoted[i] = fmt.Sprintf("%q", ip)
-	}
-
+func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, version, podCIDR, podGateway, svcCIDR string) error {
 	return manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn.yaml", "kube-ovn", []manifests.Placeholder{
 		{Token: "__KUBE_OVN_VERSION__", Value: version},
 		{Token: "__POD_CIDR__", Value: podCIDR},
 		{Token: "__POD_GATEWAY__", Value: podGateway},
 		{Token: "__SVC_CIDR__", Value: svcCIDR},
+	})
+}
+
+// applyKubeOvnConfig applies manifests/kube-ovn-config.yaml, the
+// HelmChartConfig that holds the masterNodes value of kube-ovn. Only
+// ruddervirt-setup writes that object, so this is a full apply.
+func applyKubeOvnConfig(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin string, masterIPs []string) error {
+	quoted := make([]string, len(masterIPs))
+	for i, ip := range masterIPs {
+		quoted[i] = fmt.Sprintf("%q", ip)
+	}
+	return manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn-config.yaml", "kube-ovn-config", []manifests.Placeholder{
 		{Token: "__MASTER_NODES__", Value: strings.Join(quoted, ", ")},
 	})
 }
@@ -683,8 +689,9 @@ func waitForKubeOvnHealthy(ch chan<- exec.StepMsg, wrap func(string) exec.StepMs
 }
 
 // ApplyKubeOvnStep waits for the k3s API and a control-plane node. Then it
-// applies kube-ovn and makes sure that it is healthy, as its own phase and
-// not as part of PrepareK3sStep. Thus a broken CNI install fails here with
+// creates kube-ovn (fresh install) or patches its spec.version (existing
+// HelmChart), and makes sure that it is healthy, as its own phase and not as
+// part of PrepareK3sStep. Thus a broken CNI install fails here with
 // an error, before PrepareK3sStep applies anything that needs a working pod
 // network. podCIDR, svcCIDR, and kubeOvnVersion are already resolved (the
 // configured value or the default). See the applyKubeOvnStep adapter in
@@ -739,27 +746,187 @@ func ApplyKubeOvnStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, wr
 			selfName, len(masters.IPs)))
 	}
 
-	// This labels each control-plane node, also this node. ovn-central and
-	// kube-ovn-cni of kube-ovn select on the label. k3s applies the
-	// node-label of a configuration file only at the first registration of a
-	// node. Thus a node that joined without that line never gets the label
-	// in another way.
-	ch <- wrap("Labeling kube-ovn master nodes...")
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "label", "nodes", "-l", masters.Selector, "kube-ovn/role=master", "--overwrite"); err != nil {
+	kubeOvn := components.MustGet(components.KubeOVN)
+	state, err := components.LoadHelmChart(componentKubectl, kubeOvn)
+	if err != nil {
 		return err
 	}
+	if state.Exists {
+		return upgradeExistingKubeOvn(ch, wrap, write, kubectlBin, state, masters, kubeOvnVersion)
+	}
 
+	return installKubeOvn(ch, wrap, write, kubectlBin, masters, kubeOvnVersion, podCIDR, svcCIDR)
+}
+
+// installKubeOvn is the fresh install of kube-ovn: no kube-ovn HelmChart
+// exists yet. It labels the masters, applies the masterNodes HelmChartConfig
+// and then the full HelmChart, waits until kube-ovn is healthy, and creates
+// the kube-ovn-crds HelmChart.
+func installKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin string, masters masterNodes, kubeOvnVersion, podCIDR, svcCIDR string) error {
+	kubeOvn := components.MustGet(components.KubeOVN)
+	target, ok := kubeOvn.Canonical(kubeOvnVersion)
+	if !ok {
+		return fmt.Errorf("kube-ovn %q is not a listed version; listed: %v", kubeOvnVersion, kubeOvn.VersionStrings())
+	}
+	if err := labelKubeOvnMasters(ch, wrap, kubectlBin, masters); err != nil {
+		return err
+	}
 	podGateway, err := derivePodGateway(podCIDR)
 	if err != nil {
 		return err
 	}
-
+	// The HelmChartConfig first, so the first install already renders
+	// masterNodes. helm-controller waits for the HelmChart.
+	ch <- wrap("Applying kube-ovn masterNodes...")
+	if err := applyKubeOvnConfig(ch, wrap, write, kubectlBin, masters.IPs); err != nil {
+		return err
+	}
 	ch <- wrap("Applying kube-ovn...")
-	if err := applyKubeOvn(ch, wrap, write, kubectlBin, kubeOvnVersion, podCIDR, podGateway, svcCIDR, masters.IPs); err != nil {
+	if err := applyKubeOvn(ch, wrap, write, kubectlBin, target, podCIDR, podGateway, svcCIDR); err != nil {
+		return err
+	}
+	if err := waitForKubeOvnHealthy(ch, wrap, kubectlBin); err != nil {
+		return err
+	}
+	return createKubeOvnCRDs(ch, wrap, write, kubectlBin, target)
+}
+
+// labelKubeOvnMasters labels each control-plane node, also this node.
+// ovn-central and kube-ovn-cni of kube-ovn select on the label. k3s applies
+// the node-label of a configuration file only at the first registration of a
+// node. Thus a node that joined without that line never gets the label in
+// another way.
+func labelKubeOvnMasters(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string, masters masterNodes) error {
+	ch <- wrap("Labeling kube-ovn master nodes...")
+	return exec.RunStreamed(ch, wrap, kubectlBin, "label", "nodes", "-l", masters.Selector, "kube-ovn/role=master", "--overwrite")
+}
+
+// upgradeExistingKubeOvn handles a kube-ovn HelmChart that is already on the
+// cluster. It never applies the manifest again and never rewrites
+// valuesContent, because stabilizer changes the same HelmChart.
+//
+// First it makes masterNodes match the control-plane nodes, for a node that
+// joined (syncKubeOvnMasterNodes). Thus a version upgrade after it renders
+// the right ovn-central replica count. Then it patches spec.version only,
+// kube-ovn-crds first.
+func upgradeExistingKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin string, state components.HelmChartState, masters masterNodes, desired string) error {
+	if err := syncKubeOvnMasterNodes(ch, wrap, write, kubectlBin, state, masters); err != nil {
 		return err
 	}
 
+	kubeOvn := components.MustGet(components.KubeOVN)
+	if cmp, ok := components.CompareVersions(desired, state.Version); ok && cmp > 0 {
+		// helm never upgrades the crds/ of kube-ovn-v2, so move the
+		// kube-ovn-crds chart to the same release first. A missing
+		// kube-ovn-crds HelmChart is not created here: stabilizer adopts
+		// it, and the kube-ovn guard below then explains the wait.
+		crds := components.MustGet(components.KubeOVNCRDs)
+		if crdsTarget, ok := crds.Canonical(desired); ok {
+			crdsState, err := components.LoadHelmChart(componentKubectl, crds)
+			if err != nil {
+				return err
+			}
+			if crdsState.Exists {
+				if _, err := ensureComponentVersion(ch, wrap, crds, crdsTarget, nil); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	res, err := ensureComponentVersion(ch, wrap, kubeOvn, desired, nil)
+	if err != nil {
+		return err
+	}
+	if res == componentPatched {
+		return waitForKubeOvnHealthy(ch, wrap, kubectlBin)
+	}
+	return nil
+}
+
+// syncKubeOvnMasterNodes compares the effective masterNodes of kube-ovn with
+// the control-plane nodes. The effective list is the one in the
+// HelmChartConfig, or, on a box with no HelmChartConfig yet, the one in the
+// HelmChart valuesContent.
+//
+//   - The same nodes: label them kube-ovn/role=master and write nothing.
+//     Thus a box installed before the HelmChartConfig existed gets no new
+//     object and no helm job.
+//   - Other nodes: after the guards (failurePolicy abort, no install job
+//     running, kube-ovn healthy), label the nodes, apply the HelmChartConfig,
+//     and wait for the new install job and the rollout.
+//
+// The label comes immediately before the HelmChartConfig, because a labeled
+// node that is not in NODE_IPS can get an ovn-central replica that is not a
+// raft member.
+func syncKubeOvnMasterNodes(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin string, state components.HelmChartState, masters masterNodes) error {
+	effective, ok, err := kubeOvnConfigMasterNodes()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		effective, ok = liveMasterNodes(state.ValuesContent)
+	}
+	if ok && sameNodeSet(effective, masters.IPs) {
+		return labelKubeOvnMasters(ch, wrap, kubectlBin, masters)
+	}
+
+	ch <- wrap(fmt.Sprintf("kube-ovn masterNodes are %v, but the control-plane nodes are %v. Updating the kube-ovn HelmChartConfig...", effective, masters.IPs))
+	if state.FailurePolicy != "abort" {
+		return fmt.Errorf("the kube-ovn HelmChart has failurePolicy %q, not abort. ruddervirt-setup does not start a kube-ovn upgrade on it", state.FailurePolicy)
+	}
+	active, err := components.ActiveInstallJobs(componentKubectl)
+	if err != nil {
+		return err
+	}
+	if len(active) > 0 {
+		return fmt.Errorf("an install job is running (%s). Wait until it finishes, then apply again so this node joins ovn-central", strings.Join(active, ", "))
+	}
+	if err := waitForKubeOvnHealthy(ch, wrap, kubectlBin); err != nil {
+		return err
+	}
+	kubeOvn := components.MustGet(components.KubeOVN)
+	oldUID, err := jobUID(kubeOvn.JobName())
+	if err != nil {
+		return err
+	}
+	if err := labelKubeOvnMasters(ch, wrap, kubectlBin, masters); err != nil {
+		return err
+	}
+	if err := applyKubeOvnConfig(ch, wrap, write, kubectlBin, masters.IPs); err != nil {
+		return err
+	}
+	if err := waitForJobReplaced(ch, wrap, kubeOvn.JobName(), oldUID); err != nil {
+		return err
+	}
 	return waitForKubeOvnHealthy(ch, wrap, kubectlBin)
+}
+
+// createKubeOvnCRDs creates the kube-ovn-crds HelmChart on a fresh install,
+// at the release of kube-ovn. The CRDs already exist from the crds/ of
+// kube-ovn-v2, so the chart takes them over and changes no CRD. The install
+// needs spec.forceConflicts. If this k3s does not have that field, the step
+// skips the chart with a warning, because the install would fail.
+func createKubeOvnCRDs(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, kubeOvnVersion string) error {
+	crds := components.MustGet(components.KubeOVNCRDs)
+	target, ok := crds.Canonical(kubeOvnVersion)
+	if !ok {
+		return fmt.Errorf("kube-ovn-crds has no listed version for kube-ovn %s; listed: %v", kubeOvnVersion, crds.VersionStrings())
+	}
+	if !helmChartCRDHasForceConflicts() {
+		ch <- wrap("WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts, so the kube-ovn-crds HelmChart was not created. Upgrade k3s, then apply again.")
+		return nil
+	}
+	_, err := ensureComponentVersion(ch, wrap, crds, target, func(version string) error {
+		ch <- wrap("Applying kube-ovn-crds...")
+		if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn-crds-helmchart.yaml", "kube-ovn-crds", []manifests.Placeholder{
+			{Token: "__KUBE_OVN_CRDS_VERSION__", Value: version},
+		}); err != nil {
+			return err
+		}
+		return waitForRelease(ch, wrap, crds, version)
+	})
+	return err
 }
 
 // PrepareK3sStep applies the storage layer, waits until it is ready, and
@@ -790,14 +957,6 @@ func PrepareK3sStep(
 		return fmt.Errorf("kubeconfig not found at %s: %w", kubeconfig, err)
 	}
 
-	// Read this before any apply of a KubeVirt CR below. The Aileron restart
-	// trigger further down uses it to tell two cases apart. In the first
-	// case, Aileron was already running and can now be out of sync with the
-	// CR. In the second case, this run installs Aileron for the first time,
-	// and Aileron reads the current CR when it starts. A restart in the
-	// second case only adds a second rollout of about 30 to 90 seconds.
-	aileronExistedBefore := exec.RunPrivileged(kubectlBin, "-n", "ruddervirt-system", "get", "deployment", "aileron").Run() == nil
-
 	// The CSI VolumeSnapshot CRDs and controller are shared infrastructure.
 	// The VolumeSnapshotClass of each engine needs them. That class is
 	// applied below, after the engine is ready.
@@ -813,24 +972,24 @@ func PrepareK3sStep(
 		return err
 	}
 
-	snapshotClassManifest, err := storageSnapshotClassManifest(engine)
-	if err != nil {
+	// The StorageClass (openebs only) and the VolumeSnapshotClass of the
+	// engine. The snapshot-controller HelmChart above owns the
+	// VolumeSnapshotClass CRD, and the engine is ready now.
+	if err := applyRuddervirtStorage(ch, wrap, write, kubectlBin, engine, false); err != nil {
 		return err
 	}
 
-	kubevirtCRChanged, err := applyKubeVirtCDIStep(ch, wrap, write, kubectlBin, kubevirtVersion, cdiVersion)
-	if err != nil {
+	if err := applyKubeVirtCDIStep(ch, wrap, write, kubectlBin, kubevirtVersion, cdiVersion); err != nil {
 		return err
 	}
 
 	// The StorageProfile override of openebs needs the StorageProfile CRD.
-	// That CRD is not in the bundle of cdi-operator.yaml, like
-	// kubevirts.kubevirt.io and cdis.cdi.kubevirt.io above. It registers
-	// only after the CDI operand rolls out, asynchronously, after this loop
-	// continues. `kubectl wait` on a CRD that does not exist fails
-	// immediately and does not poll. Thus poll until the CRD exists, then
-	// wait on it. applyRookCeph does the same for the
-	// cephclusters.ceph.rook.io CRD below.
+	// That CRD is not in the CDI chart, like cdis.cdi.kubevirt.io. The CDI
+	// operator registers it only after the CDI operand rolls out,
+	// asynchronously, after the helm-install Job of CDI completes. `kubectl
+	// wait` on a CRD that does not exist fails immediately and does not
+	// poll. Thus poll until the CRD exists, then wait on it. applyRookCeph
+	// does the same for the cephclusters.ceph.rook.io CRD.
 	if engine == "openebs" {
 		if err := PollUntil(ch, wrap, "Waiting for CRD storageprofiles.cdi.kubevirt.io", 60, 5*time.Second, func() bool {
 			return exec.RunPrivileged(kubectlBin, "get", "crd", "storageprofiles.cdi.kubevirt.io").Run() == nil
@@ -841,37 +1000,23 @@ func PrepareK3sStep(
 			return err
 		}
 		ch <- wrap("Applying openebs storage profile...")
-		if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", "/etc/ruddervirt/manifests/openebs/base/storage-profile.yaml"); err != nil {
+		if err := applyRuddervirtStorage(ch, wrap, write, kubectlBin, engine, true); err != nil {
 			return err
 		}
 	}
 
 	// The rke2-multus chart below does not include the
-	// NetworkAttachmentDefinition CRD. The chart tarball has no crds/
-	// directory. On real RKE2, the CRD comes as a separate built-in static
-	// manifest, but k3s has nothing like it. Thus ruddervirt-setup applies
-	// the CRD directly (see manifests/multus-crd.yaml for its source). It
-	// must be Established before applyAileronFn runs below, because the
-	// Aileron chart applies its own NetworkAttachmentDefinition
-	// ("egress-external").
-	const multusCRD = "network-attachment-definitions.k8s.cni.cncf.io"
-	if err := manifests.WriteManifestFile(ch, wrap, write, "multus-crd.yaml"); err != nil {
-		return err
-	}
-	ch <- wrap("Applying multus CRDs...")
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", "/etc/ruddervirt/manifests/multus-crd.yaml"); err != nil {
-		return err
-	}
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "wait", "--for=condition=Established", "crd/"+multusCRD, "--timeout=60s"); err != nil {
+	// NetworkAttachmentDefinition CRD. On real RKE2, the CRD comes from the
+	// separate built-in rke2-multus-crd chart, but k3s has nothing like it.
+	// Thus ruddervirt-setup creates that chart as the multus-crd HelmChart
+	// (manifests/multus-crd-helmchart.yaml). The CRD must be Established
+	// before multus and before applyAileronFn below, because the Aileron
+	// chart applies its own NetworkAttachmentDefinition ("egress-external").
+	if err := applyMultusCRD(ch, wrap, write, kubectlBin); err != nil {
 		return err
 	}
 
-	ch <- wrap("Applying multus...")
-	if err := multus.ApplyMultus(ch, wrap, write, kubectlBin, multusVersion); err != nil {
-		return err
-	}
-
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", "/etc/ruddervirt/manifests/"+snapshotClassManifest); err != nil {
+	if err := applyMultusStep(ch, wrap, write, kubectlBin, multusVersion); err != nil {
 		return err
 	}
 
@@ -891,10 +1036,6 @@ func PrepareK3sStep(
 		}
 	}
 
-	if err := restartAileronIfNeeded(ch, wrap, kubectlBin, kubevirtCRChanged, aileronExistedBefore); err != nil {
-		return err
-	}
-
 	if out, err := exec.RunPrivileged("/usr/bin/mkdir", "-p", "/var/lib/ruddervirt").CombinedOutput(); err != nil {
 		return exec.WrapCmdErr(out, err)
 	}
@@ -905,84 +1046,173 @@ func PrepareK3sStep(
 	return nil
 }
 
-// applyKubeVirtCDIStep applies the KubeVirt and CDI operators, CRDs, and
-// custom resources to the cluster. It skips each component whose desired
-// version is already applied (kubevirt.KubeVirtClusterApplySatisfied and
-// CDIClusterApplySatisfied). It marks a component as applied
-// (kubevirt.MarkKubeVirtClusterApplied and MarkCDIClusterApplied) after its
-// apply succeeds.
+// kubevirtCDICharts are the HelmChart files of KubeVirt and CDI, in install
+// order. The charts come from github.com/ruddervirt/helmcharts. Name is the
+// HelmChart name, which is also the Helm release name and the name of the
+// helm-install Job.
+var kubevirtCDICharts = []struct {
+	DisplayName string
+	Name        string
+	Manifest    string
+	Token       string
+}{
+	{"KubeVirt", "kubevirt", "kubevirt-helmchart.yaml", "__KUBEVIRT_VERSION__"},
+	{"CDI", "cdi", "cdi-helmchart.yaml", "__CDI_VERSION__"},
+}
+
+// applyKubeVirtCDIStep makes KubeVirt and CDI run the configured versions,
+// KubeVirt first. For each one:
 //
-// It returns whether it applied the KubeVirt component. Only the KubeVirt CR
-// has the feature-gate patches of Aileron. Thus a change to CDI only never
-// needs the Aileron restart that PrepareK3sStep starts from this value.
-func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, kubevirtVersion, cdiVersion string) (bool, error) {
-	kubevirtCRChanged := false
-	for _, component := range kubevirt.CDIInstallSpecs {
-		var desiredVersion string
-		var satisfied bool
-		switch component.DisplayName {
-		case "KubeVirt":
-			desiredVersion = kubevirtVersion
-			satisfied = kubevirt.KubeVirtClusterApplySatisfied(desiredVersion)
-		case "CDI":
-			desiredVersion = cdiVersion
-			satisfied = kubevirt.CDIClusterApplySatisfied(desiredVersion)
+//   - No HelmChart and no operator: a fresh install. Apply the full
+//     HelmChart manifest and wait for its helm-install Job.
+//   - No HelmChart, but the operator runs: an older ruddervirt-setup
+//     installed it with kubectl apply. Leave it alone, because stabilizer
+//     adopts it. Never apply upstream manifests over it.
+//   - A HelmChart: patch spec.version only (ensureComponentVersion).
+//
+// The charts do not render the KubeVirt featureGates, and Helm leaves
+// fields alone that it does not render. Thus the gates that Aileron patched
+// into the CR stay, and Aileron needs no restart after a KubeVirt upgrade.
+func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, kubevirtVersion, cdiVersion string) error {
+	for _, kc := range kubevirtCDICharts {
+		version := kubevirtVersion
+		if kc.Name == "cdi" {
+			version = cdiVersion
 		}
-		if satisfied {
-			ch <- wrap(fmt.Sprintf("%s %s already applied to the cluster - skipping", component.DisplayName, desiredVersion))
+		comp := components.MustGet(kc.Name)
+		state, err := components.LoadHelmChart(componentKubectl, comp)
+		if err != nil {
+			return err
+		}
+		if !state.Exists && operatorInstalledWithoutChart(comp) {
+			ch <- wrap(fmt.Sprintf("%s was installed with kubectl apply and has no HelmChart: %s. Not changed.", kc.DisplayName, components.AwaitingAdoptionMessage))
 			continue
 		}
-
-		ch <- wrap(fmt.Sprintf("Applying %s operator and CRDs...", component.DisplayName))
-		if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", "/etc/ruddervirt/manifests/"+component.OperatorManifest); err != nil {
-			return kubevirtCRChanged, err
-		}
-
-		ch <- wrap(fmt.Sprintf("Waiting for CRD %s to become Established...", component.CRDName))
-		if err := exec.RunStreamed(ch, wrap, kubectlBin, "wait", "--for=condition=Established", "crd/"+component.CRDName, "--timeout=300s"); err != nil {
-			return kubevirtCRChanged, err
-		}
-
-		ch <- wrap(fmt.Sprintf("Applying %s custom resource...", component.DisplayName))
-		if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", "/etc/ruddervirt/manifests/"+component.CustomResourceManifest); err != nil {
-			return kubevirtCRChanged, err
-		}
-
-		switch component.DisplayName {
-		case "KubeVirt":
-			if err := kubevirt.MarkKubeVirtClusterApplied(write, desiredVersion); err != nil {
-				return kubevirtCRChanged, err
+		if _, err := ensureComponentVersion(ch, wrap, comp, version, func(target string) error {
+			ch <- wrap(fmt.Sprintf("Applying %s %s...", kc.DisplayName, target))
+			if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, kc.Manifest, kc.Name+"-helmchart", []manifests.Placeholder{
+				{Token: kc.Token, Value: target},
+			}); err != nil {
+				return err
 			}
-			kubevirtCRChanged = true
-		case "CDI":
-			if err := kubevirt.MarkCDIClusterApplied(write, desiredVersion); err != nil {
-				return kubevirtCRChanged, err
-			}
+			return WaitForHelmInstallJob(ch, wrap, kubectlBin, "kube-system", "job/helm-install-"+kc.Name, kc.DisplayName)
+		}); err != nil {
+			return err
 		}
 	}
-	return kubevirtCRChanged, nil
+	return nil
 }
 
-// restartAileronIfNeeded restarts the Aileron Deployment after this run
-// applied the KubeVirt CR again on a cluster where Aileron was already
-// running. Aileron adds its required feature gates and emulated machines to
-// the KubeVirt CR only one time, when its controller-manager starts. It has
-// no watch or reconcile loop that sees a change to the CR.
+// applyMultusStep creates the multus HelmChart on a fresh install, or
+// patches its spec.version. The catalog lists only the plain rke2-multus
+// line, so Canonical never returns a "+v" version.
+func applyMultusStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, version string) error {
+	_, err := ensureComponentVersion(ch, wrap, components.MustGet(components.Multus), version, func(target string) error {
+		ch <- wrap("Applying multus...")
+		return multus.ApplyMultus(ch, wrap, write, kubectlBin, target)
+	})
+	return err
+}
+
+// multusCRDName is the NetworkAttachmentDefinition CRD that the multus-crd
+// HelmChart installs.
+const multusCRDName = "network-attachment-definitions.k8s.cni.cncf.io"
+
+// multusCRDComponent describes the multus-crd HelmChart. It is not in the
+// stabilizer catalog, so it borrows the repo, versions, and target of multus:
+// rke2-charts publishes rke2-multus-crd with the same versions as
+// rke2-multus.
+func multusCRDComponent() components.Component {
+	c := components.MustGet(components.Multus)
+	c.Key = "multus-crd"
+	c.HelmChart = "multus-crd"
+	c.Chart = "rke2-multus-crd"
+	c.Adopt = nil
+	c.CRDsFrom = ""
+	return c
+}
+
+// applyMultusCRD makes the multus-crd HelmChart run the catalog target of
+// multus, and waits until the NetworkAttachmentDefinition CRD is
+// Established.
 //
-// It skips the restart if this run did not apply the KubeVirt CR again, or
-// if Aileron was not running before. On a new install, the first startup of
-// Aileron (applyAileronFn, which PrepareK3sStep calls immediately before
-// this) already reads the current CR. Another restart only adds a second
-// rollout that is not necessary.
-func restartAileronIfNeeded(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string, kubevirtCRChanged, aileronExistedBefore bool) error {
-	if !kubevirtCRChanged || !aileronExistedBefore {
-		return nil
+//   - No HelmChart: create it from manifests/multus-crd-helmchart.yaml and
+//     wait for the release. The manifest sets forceConflicts, so a k3s with
+//     an older HelmChart CRD cannot take it. If the CRD already exists (an
+//     older ruddervirt-setup applied it with kubectl), the step keeps that
+//     CRD and shows a warning. If it does not exist, the step fails.
+//   - A HelmChart: patch spec.version only, and never downgrade
+//     (ensureComponentVersion).
+func applyMultusCRD(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin string) error {
+	c := multusCRDComponent()
+	if _, err := ensureComponentVersion(ch, wrap, c, c.Target, func(version string) error {
+		if !helmChartCRDHasForceConflicts() {
+			if _, err := componentKubectl("get", "crd", multusCRDName); err != nil {
+				return fmt.Errorf("the HelmChart CRD of this k3s has no spec.forceConflicts, so the multus-crd HelmChart cannot be created, and the CRD %s does not exist. Upgrade k3s, then apply again", multusCRDName)
+			}
+			ch <- wrap("WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts, so the multus-crd HelmChart was not created. The existing multus CRD stays. Upgrade k3s, then apply again.")
+			return nil
+		}
+		ch <- wrap("Applying multus-crd " + version + "...")
+		if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "multus-crd-helmchart.yaml", "multus-crd", []manifests.Placeholder{
+			{Token: "__MULTUS_CRD_VERSION__", Value: version},
+		}); err != nil {
+			return err
+		}
+		return waitForRelease(ch, wrap, c, version)
+	}); err != nil {
+		return err
 	}
-	ch <- wrap("Restarting aileron so it re-applies required KubeVirt feature gates...")
-	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", "ruddervirt-system", "rollout", "restart", "deployment/aileron")
+	// kubectl wait on a CRD that does not exist fails at once and does not
+	// poll, so poll until the CRD exists first.
+	if err := PollUntil(ch, wrap, "Waiting for CRD "+multusCRDName, 60, releaseWait.interval, func() bool {
+		_, err := componentKubectl("get", "crd", multusCRDName)
+		return err == nil
+	}); err != nil {
+		return err
+	}
+	return exec.RunStreamed(ch, wrap, kubectlBin, "wait", "--for=condition=Established", "crd/"+multusCRDName, "--timeout=60s")
 }
 
-// applyStorageEngine applies the kustomize overlay for engine and blocks
+// ruddervirtStorageChart is the embedded chart in
+// internal/manifests/charts that holds the StorageClass, VolumeSnapshotClass,
+// and StorageProfile objects that no engine chart has.
+const ruddervirtStorageChart = "ruddervirt-storage"
+
+// applyRuddervirtStorage applies manifests/ruddervirt-storage-helmchart.yaml
+// with the embedded ruddervirtStorageChart as spec.chartContent, and waits
+// for its helm-install Job. With profiles false, it installs the release
+// "ruddervirt-storage" (the StorageClass and the VolumeSnapshotClass). With
+// profiles true, it installs the release "ruddervirt-storage-profiles" (the
+// CDI StorageProfile). They are two releases, because the StorageProfile CRD
+// exists only after CDI. See values.yaml of the chart.
+func applyRuddervirtStorage(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, engine string, profiles bool) error {
+	if _, ok := storage.EngineProbes[engine]; !ok {
+		return fmt.Errorf("unknown storage engine %q", engine)
+	}
+	content, err := manifests.PackageChart(ruddervirtStorageChart)
+	if err != nil {
+		return err
+	}
+	release := ruddervirtStorageChart
+	if profiles {
+		release += "-profiles"
+	}
+	ch <- wrap(fmt.Sprintf("Applying %s...", release))
+	if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "ruddervirt-storage-helmchart.yaml", release, []manifests.Placeholder{
+		{Token: "__RELEASE_NAME__", Value: release},
+		{Token: "__CHART_CONTENT__", Value: content},
+		{Token: "__ENGINE__", Value: engine},
+		{Token: "__CLASSES__", Value: strconv.FormatBool(!profiles)},
+		{Token: "__PROFILES__", Value: strconv.FormatBool(profiles)},
+	}); err != nil {
+		return err
+	}
+	return WaitForHelmInstallJob(ch, wrap, kubectlBin, "kube-system", "job/helm-install-"+release, release)
+}
+
+// applyStorageEngine applies the HelmChart files of engine
+// (manifests.StorageEngineManifests) and blocks
 // until the engine is ready to provision volumes. Rook-Ceph has its own wait
 // (the Ready condition of CephCluster), because the Ceph mons and OSDs start
 // in phases that a general "all pods ready" check does not see. Longhorn and
@@ -993,7 +1223,8 @@ func applyStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, 
 	// kubectl reads them. The doc comment of manifests.WriteStorageManifests
 	// explains why this, and not Ignition, keeps the engine of an installed
 	// host upgradable.
-	if err := manifests.WriteStorageManifests(ch, wrap, write, engine); err != nil {
+	paths, err := manifests.WriteStorageManifests(ch, wrap, write, engine)
+	if err != nil {
 		return err
 	}
 	// Rook-Ceph has its own wait. Longhorn and OpenEBS use the general wait,
@@ -1005,14 +1236,14 @@ func applyStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, 
 		return fmt.Errorf("unknown storage engine %q", engine)
 	}
 	if engine == "rook-ceph" {
-		return applyRookCeph(ch, wrap, kubectlBin)
+		return applyRookCeph(ch, wrap, kubectlBin, paths)
 	}
-	return applyGenericStorageEngine(ch, wrap, kubectlBin, engine, probe.Namespace, probe.CSIDriver)
+	return applyGenericStorageEngine(ch, wrap, kubectlBin, engine, paths, probe.Namespace, probe.CSIDriver)
 }
 
-func applyRookCeph(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string) error {
+func applyRookCeph(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string, paths []string) error {
 	ch <- wrap("Applying rook-ceph...")
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-k", "/etc/ruddervirt/manifests/rook-ceph/overlays/ruddervirt"); err != nil {
+	if err := applyFiles(ch, wrap, kubectlBin, paths); err != nil {
 		return err
 	}
 
@@ -1036,12 +1267,23 @@ func applyRookCeph(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubec
 	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", "rook-ceph", "wait", "--for=condition=Ready", "cephcluster/rook-ceph", "--timeout=1800s")
 }
 
-// applyGenericStorageEngine applies the kustomize overlay of manifestDir.
-// Then it waits until csiDriver registers and until each pod in namespace is
-// Ready. Longhorn and OpenEBS use this readiness pattern.
-func applyGenericStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin, manifestDir, namespace, csiDriver string) error {
+// applyFiles runs kubectl apply -f on each path in order.
+func applyFiles(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin string, paths []string) error {
+	for _, p := range paths {
+		if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-f", p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyGenericStorageEngine applies the HelmChart files in paths. Then it
+// waits until csiDriver registers and until each pod in namespace is Ready.
+// Longhorn and OpenEBS use this readiness pattern. manifestDir is the engine
+// name, for the progress messages.
+func applyGenericStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, kubectlBin, manifestDir string, paths []string, namespace, csiDriver string) error {
 	ch <- wrap(fmt.Sprintf("Applying %s...", manifestDir))
-	if err := exec.RunStreamed(ch, wrap, kubectlBin, "apply", "-k", "/etc/ruddervirt/manifests/"+manifestDir+"/overlays/ruddervirt"); err != nil {
+	if err := applyFiles(ch, wrap, kubectlBin, paths); err != nil {
 		return err
 	}
 
@@ -1053,20 +1295,4 @@ func applyGenericStorageEngine(ch chan<- exec.StepMsg, wrap func(string) exec.St
 
 	ch <- wrap(fmt.Sprintf("Waiting for %s pods to become Ready (this can take a while)...", namespace))
 	return exec.RunStreamed(ch, wrap, kubectlBin, "-n", namespace, "wait", "--for=condition=Ready", "pods", "--all", "--timeout=1800s")
-}
-
-// storageSnapshotClassManifest returns the path of the VolumeSnapshotClass
-// manifest for the engine, relative to /etc/ruddervirt/manifests.
-// PrepareK3sStep applies it at the end, with kubevirt, cdi, and multus.
-func storageSnapshotClassManifest(engine string) (string, error) {
-	switch engine {
-	case "rook-ceph":
-		return "rook-ceph/snapshot-class.yaml", nil
-	case "longhorn":
-		return "longhorn/snapshot-class.yaml", nil
-	case "openebs":
-		return "openebs/snapshot-class.yaml", nil
-	default:
-		return "", fmt.Errorf("unknown storage engine %q", engine)
-	}
 }

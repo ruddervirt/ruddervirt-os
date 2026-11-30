@@ -1,0 +1,26 @@
+{{- /*
+The default StorageClass of OpenEBS. It uses the thin-pool volume group that
+prepareOpenEBSDevice in internal/storage/storage.go creates (pvcreate,
+vgcreate, and lvcreate --type thin-pool) before the engine is installed.
+Thin-provisioned volumes make CSI snapshots practical here. Thick LVM
+snapshots need space reserved for each snapshot at the start, and do not
+work for more than a few snapshots.
+
+The Longhorn chart and the rook-ceph-cluster chart make their own
+StorageClass.
+*/}}
+{{- if and .Values.classes (eq .Values.engine "openebs") }}
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: openebs-lvm
+  annotations:
+    helm.sh/resource-policy: keep
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: local.csi.openebs.io
+allowVolumeExpansion: true
+parameters:
+  storage: "lvm"
+  volgroup: "ruddervirt-vg"
+  thinProvision: "yes"
+{{- end }}

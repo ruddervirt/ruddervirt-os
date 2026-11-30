@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+package k3s
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+
+	"ruddervirt-setup/internal/components"
+	"ruddervirt-setup/internal/exec"
+	"ruddervirt-setup/internal/exec/exectest"
+)
+
+// fakeChart is one HelmChart in fakeCluster.
+type fakeChart struct {
+	Version, Chart, Repo, FailurePolicy, ValuesContent string
+}
+
+// fakeCluster answers the kubectl calls of the component code like a
+// cluster with helm-controller: an apply creates a HelmChart, a patch
+// changes spec.version, and either one releases that version at once.
+type fakeCluster struct {
+	charts      map[string]*fakeChart
+	released    map[string]string
+	deployments map[string]bool // "namespace/name"
+	activeJobs  []string
+	noForce     bool // the HelmChart CRD has no spec.forceConflicts
+	nadCRD      bool // the NetworkAttachmentDefinition CRD exists without a multus-crd HelmChart
+
+	configs map[string]string // HelmChartConfig name -> valuesContent
+	jobUIDs map[string]int    // HelmChart name -> generation of its install job
+
+	applied []string // content of each apply -f of a HelmChart
+	patches []string // "name json"
+	labeled bool
+	events  []string // "label", "config <name>", "chart <name>", "patch <name>", in order
+}
+
+func newFakeCluster() *fakeCluster {
+	return &fakeCluster{charts: map[string]*fakeChart{}, released: map[string]string{}, deployments: map[string]bool{},
+		configs: map[string]string{}, jobUIDs: map[string]int{}}
+}
+
+// add puts a HelmChart that is already released at version on the cluster.
+func (f *fakeCluster) add(key, version, failurePolicy string) *fakeChart {
+	c := components.MustGet(key)
+	fc := &fakeChart{Version: version, Chart: c.Chart, Repo: c.Repo, FailurePolicy: failurePolicy}
+	f.charts[c.HelmChart] = fc
+	f.released[c.HelmChart] = version
+	return fc
+}
+
+var (
+	manifestNameRE    = regexp.MustCompile(`(?m)^  name: (\S+)$`)
+	manifestVersionRE = regexp.MustCompile(`(?m)^  version: (\S+)$`)
+	manifestChartRE   = regexp.MustCompile(`(?m)^  chart: (\S+)$`)
+	manifestRepoRE    = regexp.MustCompile(`(?m)^  repo: (\S+)$`)
+	manifestPolicyRE  = regexp.MustCompile(`(?m)^  failurePolicy: (\S+)$`)
+)
+
+func firstMatch(re *regexp.Regexp, s string) string {
+	if m := re.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func argAfter(args []string, flag string) string {
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	return ""
+}
+
+func (f *fakeCluster) respond(name string, args []string) exectest.Outcome {
+	line := strings.Join(args, " ")
+	switch {
+	case exectest.CmdContains(name, args, "get", "helmchartconfig.helm.cattle.io"):
+		cfgName := argAfter(args, "helmchartconfig.helm.cattle.io")
+		vc, ok := f.configs[cfgName]
+		if !ok {
+			return exectest.Outcome{Out: []byte("Error from server (NotFound)"), Err: exectest.ErrFake}
+		}
+		out, _ := json.Marshal(map[string]any{"spec": map[string]any{"valuesContent": vc}})
+		return exectest.Outcome{Out: out}
+	case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io") && argAfter(args, "-o") == "json":
+		chartName := argAfter(args, "helmchart.helm.cattle.io")
+		c, ok := f.charts[chartName]
+		if !ok {
+			return exectest.Outcome{Out: []byte(`Error from server (NotFound): helmcharts.helm.cattle.io "` + chartName + `" not found`), Err: exectest.ErrFake}
+		}
+		out, _ := json.Marshal(map[string]any{"spec": map[string]any{
+			"version": c.Version, "chart": c.Chart, "repo": c.Repo, "failurePolicy": c.FailurePolicy, "valuesContent": c.ValuesContent,
+		}})
+		return exectest.Outcome{Out: out}
+	case exectest.CmdContains(name, args, "get", "jobs", "-o", "json"):
+		var items []map[string]any
+		for _, j := range f.activeJobs {
+			items = append(items, map[string]any{"metadata": map[string]any{"name": j}, "status": map[string]any{"active": 1}})
+		}
+		out, _ := json.Marshal(map[string]any{"items": items})
+		return exectest.Outcome{Out: out}
+	case exectest.CmdContains(name, args, "get", "job", "helm-install-", "-o", "json"):
+		chartName := strings.TrimPrefix(argAfter(args, "job"), "helm-install-")
+		v, ok := f.released[chartName]
+		if !ok {
+			return exectest.Outcome{Out: []byte("Error from server (NotFound)"), Err: exectest.ErrFake}
+		}
+		out := fmt.Sprintf(`{"metadata":{"uid":"uid-%d"},"spec":{"template":{"spec":{"containers":[{"env":[{"name":"VERSION","value":%q}]}]}}},"status":{"conditions":[{"type":"Complete","status":"True"}]}}`, f.jobUIDs[chartName], v)
+		return exectest.Outcome{Out: []byte(out)}
+	case exectest.CmdContains(name, args, "get", "deployment"):
+		key := argAfter(args, "-n") + "/" + args[len(args)-1]
+		if f.deployments[key] {
+			return exectest.Outcome{}
+		}
+		return exectest.Outcome{Out: []byte("NotFound"), Err: exectest.ErrFake}
+	case exectest.CmdContains(name, args, "get", "crd", multusCRDName):
+		if f.nadCRD || f.charts["multus-crd"] != nil {
+			return exectest.Outcome{}
+		}
+		return exectest.Outcome{Out: []byte("NotFound"), Err: exectest.ErrFake}
+	case exectest.CmdContains(name, args, "get", "crd", "helmcharts.helm.cattle.io"):
+		if f.noForce {
+			return exectest.Outcome{}
+		}
+		return exectest.Outcome{Out: []byte("boolean")}
+	case exectest.CmdContains(name, args, "patch", "helmchart.helm.cattle.io"):
+		chartName := argAfter(args, "helmchart.helm.cattle.io")
+		patch := argAfter(args, "-p")
+		f.patches = append(f.patches, chartName+" "+patch)
+		var p struct {
+			Spec struct {
+				Version string `json:"version"`
+			} `json:"spec"`
+		}
+		_ = json.Unmarshal([]byte(patch), &p)
+		f.charts[chartName].Version = p.Spec.Version
+		f.released[chartName] = p.Spec.Version
+		f.jobUIDs[chartName]++
+		f.events = append(f.events, "patch "+chartName)
+		return exectest.Outcome{}
+	case exectest.CmdContains(name, args, "apply", "-f"):
+		data, err := os.ReadFile(args[len(args)-1])
+		if err != nil {
+			return exectest.Outcome{}
+		}
+		s := string(data)
+		if strings.Contains(s, "kind: HelmChartConfig") {
+			n := firstMatch(manifestNameRE, s)
+			f.configs[n] = s[strings.Index(s, "valuesContent: |-")+len("valuesContent: |-"):]
+			f.jobUIDs[n]++
+			f.events = append(f.events, "config "+n)
+			return exectest.Outcome{}
+		}
+		f.applied = append(f.applied, s)
+		if n := firstMatch(manifestNameRE, s); n != "" && strings.Contains(s, "kind: HelmChart") {
+			f.events = append(f.events, "chart "+n)
+			f.jobUIDs[n]++
+			f.charts[n] = &fakeChart{
+				Version: firstMatch(manifestVersionRE, s), Chart: firstMatch(manifestChartRE, s),
+				Repo: firstMatch(manifestRepoRE, s), FailurePolicy: firstMatch(manifestPolicyRE, s),
+			}
+			f.released[n] = firstMatch(manifestVersionRE, s)
+		}
+		return exectest.Outcome{}
+	case strings.Contains(line, "label nodes"):
+		f.labeled = true
+		f.events = append(f.events, "label")
+		return exectest.Outcome{}
+	}
+	return exectest.Outcome{}
+}
+
+// run runs fn against f, with the kubectl wrapper of the component code
+// sent through the fake runner.
+func (f *fakeCluster) run(t *testing.T, fn func()) *exectest.FakeRunner {
+	t.Helper()
+	r := &exectest.FakeRunner{Respond: f.respond}
+	exectest.WithFakeRunner(r, fn)
+	return r
+}
+
+func noWriteFile(string, []byte) error { return nil }
+
+func drain(ch chan exec.StepMsg) string {
+	close(ch)
+	var b strings.Builder
+	for m := range ch {
+		fmt.Fprintf(&b, "%v\n", m)
+	}
+	return b.String()
+}
+
+func TestEnsureComponentVersionCreatesOnlyWhenMissing(t *testing.T) {
+	f := newFakeCluster()
+	var created string
+	ch := make(chan exec.StepMsg, 100)
+	var res componentResult
+	var err error
+	f.run(t, func() {
+		res, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.KubeVirt), "v1.9.1", func(v string) error {
+			created = v
+			return nil
+		})
+	})
+	if err != nil || res != componentCreated {
+		t.Fatalf("ensureComponentVersion() = %v, %v, want componentCreated, nil", res, err)
+	}
+	// An older configuration has the release tag "v1.9.1". The HelmChart
+	// gets the listed chart version "1.9.1".
+	if created != "1.9.1" {
+		t.Errorf("create got %q, want the listed chart version 1.9.1", created)
+	}
+}
+
+func TestEnsureComponentVersionPatchesOnlySpecVersion(t *testing.T) {
+	f := newFakeCluster()
+	f.add(components.KubeVirt, "1.9.1", "abort").ValuesContent = "someone: set-this"
+	ch := make(chan exec.StepMsg, 100)
+	var err error
+	f.run(t, func() {
+		_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.KubeVirt), "1.9.1+fix.1", func(string) error {
+			t.Error("create called for an existing HelmChart")
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatalf("ensureComponentVersion() err = %v", err)
+	}
+	if len(f.applied) != 0 {
+		t.Errorf("applied %d manifests over an existing HelmChart, want none", len(f.applied))
+	}
+	if want := []string{`kubevirt {"spec":{"version":"1.9.1+fix.1"}}`}; strings.Join(f.patches, "|") != strings.Join(want, "|") {
+		t.Errorf("patches = %v, want %v", f.patches, want)
+	}
+	if f.charts["kubevirt"].ValuesContent != "someone: set-this" {
+		t.Error("valuesContent changed")
+	}
+}
+
+func TestEnsureComponentVersionNeverDowngrades(t *testing.T) {
+	f := newFakeCluster()
+	f.add(components.KubeVirt, "1.9.1+fix.1", "abort")
+	ch := make(chan exec.StepMsg, 100)
+	var res componentResult
+	var err error
+	f.run(t, func() {
+		res, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.KubeVirt), "1.9.1", nil)
+	})
+	if err != nil || res != componentUnchanged || len(f.patches) != 0 {
+		t.Fatalf("ensureComponentVersion() = %v, %v, patches %v; want unchanged with no patch", res, err, f.patches)
+	}
+	if out := drain(ch); !strings.Contains(out, "Keeping 1.9.1+fix.1") {
+		t.Errorf("output does not say that the live version stays:\n%s", out)
+	}
+}
+
+func TestEnsureComponentVersionGuards(t *testing.T) {
+	cases := []struct {
+		name    string
+		setup   func(f *fakeCluster)
+		key     string
+		desired string
+		wantErr string
+	}{
+		{
+			name:    "failurePolicy unset",
+			setup:   func(f *fakeCluster) { f.add(components.Multus, "v4.3.118", "") },
+			key:     components.Multus,
+			desired: "4.3.204",
+			wantErr: "failurePolicy unset",
+		},
+		{
+			name: "an install job is active",
+			setup: func(f *fakeCluster) {
+				f.add(components.CDI, "1.64.0", "abort")
+				f.activeJobs = []string{"helm-install-stabilizer"}
+			},
+			key:     components.CDI,
+			desired: "1.65.0",
+			wantErr: "helm-install-stabilizer",
+		},
+		{
+			name:    "an unlisted version",
+			setup:   func(f *fakeCluster) { f.add(components.CDI, "1.64.0", "abort") },
+			key:     components.CDI,
+			desired: "1.66.0",
+			wantErr: "not a listed version",
+		},
+		{
+			name: "kube-ovn before its CRDs",
+			setup: func(f *fakeCluster) {
+				f.add(components.KubeOVN, "v1.15.32", "abort")
+				f.add(components.KubeOVNCRDs, "1.15.32", "abort")
+			},
+			key:     components.KubeOVN,
+			desired: "v1.15.35",
+			wantErr: "kube-ovn-crds released 1.15.32",
+		},
+		{
+			name:    "kube-ovn with no kube-ovn-crds HelmChart",
+			setup:   func(f *fakeCluster) { f.add(components.KubeOVN, "v1.15.32", "abort") },
+			key:     components.KubeOVN,
+			desired: "v1.15.35",
+			wantErr: "kube-ovn-crds has no HelmChart",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFakeCluster()
+			c.setup(f)
+			ch := make(chan exec.StepMsg, 100)
+			var err error
+			f.run(t, func() {
+				_, err = ensureComponentVersion(ch, testWrap, components.MustGet(c.key), c.desired, nil)
+			})
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("err = %v, want it to contain %q", err, c.wantErr)
+			}
+			if len(f.patches) != 0 {
+				t.Errorf("patched %v after a refused guard", f.patches)
+			}
+		})
+	}
+}
+
+func TestApplyKubeVirtCDIStep(t *testing.T) {
+	t.Run("fresh install creates both HelmCharts with failurePolicy abort", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyKubeVirtCDIStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "1.9.1+fix.1", "1.65.0")
+		})
+		if err != nil {
+			t.Fatalf("applyKubeVirtCDIStep() err = %v", err)
+		}
+		if len(f.applied) != 2 {
+			t.Fatalf("applied %d manifests, want 2", len(f.applied))
+		}
+		for i, want := range []string{"chart: oci://ghcr.io/ruddervirt/charts/kubevirt", "chart: oci://ghcr.io/ruddervirt/charts/cdi"} {
+			if !strings.Contains(f.applied[i], want) || !strings.Contains(f.applied[i], "failurePolicy: abort") {
+				t.Errorf("apply %d does not contain %q and failurePolicy: abort:\n%s", i, want, f.applied[i])
+			}
+		}
+		if f.charts["kubevirt"].Version != "1.9.1+fix.1" || f.charts["cdi"].Version != "1.65.0" {
+			t.Errorf("versions = %q, %q", f.charts["kubevirt"].Version, f.charts["cdi"].Version)
+		}
+	})
+
+	t.Run("a kubectl-applied install waits for stabilizer adoption", func(t *testing.T) {
+		f := newFakeCluster()
+		f.deployments["kubevirt/virt-operator"] = true
+		f.deployments["cdi/cdi-operator"] = true
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		r := f.run(t, func() {
+			err = applyKubeVirtCDIStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "1.9.1+fix.1", "1.65.0")
+		})
+		if err != nil {
+			t.Fatalf("applyKubeVirtCDIStep() err = %v", err)
+		}
+		if len(f.applied) != 0 || len(f.patches) != 0 {
+			t.Errorf("changed a kubectl-applied install: applied %d, patches %v", len(f.applied), f.patches)
+		}
+		for _, c := range r.Calls {
+			if strings.Contains(c, " apply ") {
+				t.Errorf("ran %q over a kubectl-applied install", c)
+			}
+		}
+		if out := drain(ch); strings.Count(out, "waiting for stabilizer adoption") != 2 {
+			t.Errorf("output does not report the adoption wait for both:\n%s", out)
+		}
+	})
+
+	t.Run("existing HelmCharts get a version patch, KubeVirt first", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.KubeVirt, "1.8.2", "abort")
+		f.add(components.CDI, "1.64.0", "abort")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyKubeVirtCDIStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "1.9.1", "1.65.0")
+		})
+		if err != nil {
+			t.Fatalf("applyKubeVirtCDIStep() err = %v", err)
+		}
+		want := `kubevirt {"spec":{"version":"1.9.1"}}|cdi {"spec":{"version":"1.65.0"}}`
+		if got := strings.Join(f.patches, "|"); got != want || len(f.applied) != 0 {
+			t.Errorf("patches = %s, applied %d; want %s and no apply", got, len(f.applied), want)
+		}
+	})
+}
+
+func TestApplyMultusStep(t *testing.T) {
+	t.Run("fresh install renders the catalog version with failurePolicy abort", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyMultusStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "4.3.204")
+		})
+		if err != nil {
+			t.Fatalf("applyMultusStep() err = %v", err)
+		}
+		if len(f.applied) != 1 || !strings.Contains(f.applied[0], "version: 4.3.204") || !strings.Contains(f.applied[0], "failurePolicy: abort") {
+			t.Errorf("applied = %v", f.applied)
+		}
+	})
+
+	t.Run("never installs a +v packaging", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyMultusStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "4.3.204+v1.3436")
+		})
+		if err == nil || len(f.applied) != 0 {
+			t.Errorf("applyMultusStep(+v) = %v, applied %d; want an error and no apply", err, len(f.applied))
+		}
+	})
+
+	t.Run("a box on the +v line steps to the plain chart", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.Multus, "4.3.204+v1.3436", "abort")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyMultusStep(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "4.3.204")
+		})
+		if err != nil || strings.Join(f.patches, "|") != `multus {"spec":{"version":"4.3.204"}}` {
+			t.Errorf("err = %v, patches = %v", err, f.patches)
+		}
+	})
+}
+
+func TestApplyMultusCRD(t *testing.T) {
+	target := components.MustGet(components.Multus).Target
+	waitedEstablished := func(r *exectest.FakeRunner) bool {
+		for _, c := range r.Calls {
+			if exectest.CmdContains("", strings.Fields(c), "wait", "--for=condition=Established", "crd/"+multusCRDName) {
+				return true
+			}
+		}
+		return false
+	}
+	addCRDChart := func(f *fakeCluster, version string) {
+		f.charts["multus-crd"] = &fakeChart{Version: version, Chart: "rke2-multus-crd", Repo: "https://rke2-charts.rancher.io", FailurePolicy: "abort"}
+		f.released["multus-crd"] = version
+	}
+
+	t.Run("fresh install creates the HelmChart at the multus catalog target", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		if err != nil || len(f.applied) != 1 {
+			t.Fatalf("applyMultusCRD() = %v, applied %d", err, len(f.applied))
+		}
+		for _, want := range []string{
+			"kind: HelmChart", "name: multus-crd", "namespace: kube-system",
+			"repo: https://rke2-charts.rancher.io", "chart: rke2-multus-crd", "version: " + target,
+			"targetNamespace: kube-system", "takeOwnership: true", "forceConflicts: true", "failurePolicy: abort",
+		} {
+			if !strings.Contains(f.applied[0], want) {
+				t.Errorf("multus-crd HelmChart does not contain %q:\n%s", want, f.applied[0])
+			}
+		}
+		if !waitedEstablished(r) {
+			t.Errorf("no wait for the CRD to be Established; calls = %v", r.Calls)
+		}
+	})
+
+	t.Run("an older HelmChart gets a spec.version patch only", func(t *testing.T) {
+		f := newFakeCluster()
+		addCRDChart(f, "v4.3.118")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		if err != nil || len(f.applied) != 0 || strings.Join(f.patches, "|") != `multus-crd {"spec":{"version":"`+target+`"}}` {
+			t.Errorf("err = %v, applied %d, patches = %v", err, len(f.applied), f.patches)
+		}
+		if !waitedEstablished(r) {
+			t.Error("no wait for the CRD to be Established")
+		}
+	})
+
+	t.Run("a newer HelmChart is not downgraded", func(t *testing.T) {
+		f := newFakeCluster()
+		addCRDChart(f, "4.3.208")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		if err != nil || len(f.applied) != 0 || len(f.patches) != 0 {
+			t.Errorf("err = %v, applied %d, patches = %v; want no change", err, len(f.applied), f.patches)
+		}
+	})
+
+	t.Run("an old k3s keeps a CRD that kubectl applied", func(t *testing.T) {
+		f := newFakeCluster()
+		f.noForce, f.nadCRD = true, true
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		if err != nil || len(f.applied) != 0 {
+			t.Errorf("applyMultusCRD() = %v, applied %d; want a skip", err, len(f.applied))
+		}
+		if out := drain(ch); !strings.Contains(out, "WARNING") {
+			t.Errorf("no warning in %q", out)
+		}
+	})
+
+	t.Run("an old k3s with no CRD fails", func(t *testing.T) {
+		f := newFakeCluster()
+		f.noForce = true
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		if err == nil || !strings.Contains(err.Error(), "forceConflicts") || len(f.applied) != 0 {
+			t.Errorf("applyMultusCRD() = %v, applied %d; want an error", err, len(f.applied))
+		}
+	})
+}
+
+func TestCreateKubeOvnCRDs(t *testing.T) {
+	t.Run("creates the HelmChart at the kube-ovn release", func(t *testing.T) {
+		f := newFakeCluster()
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = createKubeOvnCRDs(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "v1.15.35")
+		})
+		if err != nil || len(f.applied) != 1 {
+			t.Fatalf("createKubeOvnCRDs() = %v, applied %d", err, len(f.applied))
+		}
+		for _, want := range []string{
+			"chart: oci://ghcr.io/ruddervirt/charts/kube-ovn-crds", "version: 1.15.35", "targetNamespace: kube-system",
+			"takeOwnership: true", "forceConflicts: true", "failurePolicy: abort",
+		} {
+			if !strings.Contains(f.applied[0], want) {
+				t.Errorf("kube-ovn-crds HelmChart does not contain %q:\n%s", want, f.applied[0])
+			}
+		}
+	})
+
+	t.Run("skips on a k3s without spec.forceConflicts", func(t *testing.T) {
+		f := newFakeCluster()
+		f.noForce = true
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = createKubeOvnCRDs(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", "v1.15.35")
+		})
+		if err != nil || len(f.applied) != 0 {
+			t.Errorf("createKubeOvnCRDs() = %v, applied %d; want a skip", err, len(f.applied))
+		}
+	})
+}
+
+func TestInstallKubeOvnPutsMasterNodesInTheHelmChartConfig(t *testing.T) {
+	f := newFakeCluster()
+	masters := masterNodes{IPs: []string{"10.0.0.1"}, Selector: "node-role.kubernetes.io/control-plane"}
+	ch := make(chan exec.StepMsg, 200)
+	var err error
+	f.run(t, func() {
+		err = installKubeOvn(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", masters, "v1.15.35", "10.42.0.0/16", "10.43.0.0/16")
+	})
+	if err != nil {
+		t.Fatalf("installKubeOvn() err = %v", err)
+	}
+	want := "label|config kube-ovn|chart kube-ovn|chart kube-ovn-crds"
+	if got := strings.Join(f.events, "|"); got != want {
+		t.Errorf("events = %s, want %s", got, want)
+	}
+	if !strings.Contains(f.configs["kube-ovn"], `masterNodes: ["10.0.0.1"]`) {
+		t.Errorf("HelmChartConfig valuesContent = %q", f.configs["kube-ovn"])
+	}
+	if spec := f.applied[0][strings.Index(f.applied[0], "\nspec:"):]; strings.Contains(spec, "masterNodes") {
+		t.Errorf("the kube-ovn HelmChart has masterNodes:\n%s", f.applied[0])
+	}
+}
+
+func TestUpgradeExistingKubeOvn(t *testing.T) {
+	masters := masterNodes{IPs: []string{"10.0.0.1"}, Selector: "node-role.kubernetes.io/control-plane"}
+	joined := masterNodes{IPs: []string{"10.0.0.1", "10.0.0.2"}, Selector: masters.Selector}
+	upgrade := func(t *testing.T, f *fakeCluster, m masterNodes, desired string) (error, string) {
+		t.Helper()
+		ch := make(chan exec.StepMsg, 200)
+		var err error
+		f.run(t, func() {
+			state, _ := components.LoadHelmChart(componentKubectl, components.MustGet(components.KubeOVN))
+			err = upgradeExistingKubeOvn(ch, testWrap, noWriteFile, "/usr/local/bin/kubectl", state, m, desired)
+		})
+		return err, drain(ch)
+	}
+
+	t.Run("same masters: patches kube-ovn-crds, then kube-ovn, and applies nothing", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.KubeOVN, "v1.15.32", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
+		f.add(components.KubeOVNCRDs, "1.15.32", "abort")
+		if err, _ := upgrade(t, f, masters, "v1.15.35"); err != nil {
+			t.Fatalf("upgradeExistingKubeOvn() err = %v", err)
+		}
+		if got, want := strings.Join(f.events, "|"), "label|patch kube-ovn-crds|patch kube-ovn"; got != want {
+			t.Errorf("events = %s, want %s", got, want)
+		}
+		if len(f.applied) != 0 || len(f.configs) != 0 {
+			t.Errorf("applied %d HelmCharts and %d HelmChartConfigs, want none", len(f.applied), len(f.configs))
+		}
+	})
+
+	t.Run("a joined node goes into the HelmChartConfig, not the HelmChart", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
+		f.jobUIDs["kube-ovn"] = 1
+		err, out := upgrade(t, f, joined, "v1.15.35")
+		if err != nil {
+			t.Fatalf("upgradeExistingKubeOvn() err = %v\n%s", err, out)
+		}
+		if got, want := strings.Join(f.events, "|"), "label|config kube-ovn"; got != want {
+			t.Errorf("events = %s, want %s", got, want)
+		}
+		if !strings.Contains(f.configs["kube-ovn"], `masterNodes: ["10.0.0.1", "10.0.0.2"]`) {
+			t.Errorf("HelmChartConfig valuesContent = %q", f.configs["kube-ovn"])
+		}
+		if f.charts["kube-ovn"].ValuesContent != `masterNodes: ["10.0.0.1"]` || len(f.patches) != 0 {
+			t.Error("the kube-ovn HelmChart changed")
+		}
+		if !strings.Contains(out, "Waiting for a new helm-install-kube-ovn job to complete") {
+			t.Errorf("did not wait for the new install job:\n%s", out)
+		}
+	})
+
+	t.Run("an existing HelmChartConfig overrides the HelmChart list", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
+		f.configs["kube-ovn"] = "\n    masterNodes: [\"10.0.0.1\", \"10.0.0.2\"]"
+		if err, _ := upgrade(t, f, joined, "v1.15.35"); err != nil {
+			t.Fatalf("upgradeExistingKubeOvn() err = %v", err)
+		}
+		if got := strings.Join(f.events, "|"); got != "label" {
+			t.Errorf("events = %s, want only the label: the config already lists both nodes", got)
+		}
+	})
+
+	t.Run("guards stop the change before any label or apply", func(t *testing.T) {
+		for name, setup := range map[string]func(f *fakeCluster){
+			"an install job is active": func(f *fakeCluster) { f.activeJobs = []string{"helm-install-stabilizer"} },
+			"failurePolicy is unset":   func(f *fakeCluster) { f.charts["kube-ovn"].FailurePolicy = "" },
+		} {
+			f := newFakeCluster()
+			f.add(components.KubeOVN, "v1.15.35", "abort").ValuesContent = `masterNodes: ["10.0.0.1"]`
+			setup(f)
+			if err, _ := upgrade(t, f, joined, "v1.15.35"); err == nil {
+				t.Errorf("%s: err = nil, want a refusal", name)
+			}
+			if len(f.events) != 0 {
+				t.Errorf("%s: events = %v, want none", name, f.events)
+			}
+		}
+	})
+}

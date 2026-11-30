@@ -4,7 +4,7 @@
 # file. It enforces, as a rule that CI can check, the dependency direction
 # that the package layout of this codebase needs. No domain package under
 # internal/ can import bubbletea, bubbles, or internal/tui. The domain
-# packages are exec, config, k3s, kubevirt, storage, network, aileron,
+# packages are exec, config, k3s, storage, network, aileron,
 # stabilizer and stabilizer/settings, versions, installsteps, selfupdate,
 # osupdate, manifests, multus, secrets, marker, password, hostname, and
 # status. Dependencies go from domain to tui, never back. Only internal/tui

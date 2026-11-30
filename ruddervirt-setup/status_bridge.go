@@ -125,6 +125,8 @@ func fetchHostStatsCmd(cfg config.Config, prevSample status.CPUSample) tea.Cmd {
 // tea.Cmd and never synchronously.
 type clusterComponentVersionsMsg struct {
 	versions map[string]string
+	// awaitingAdoption is config.VersionCache.AwaitingAdoption.
+	awaitingAdoption map[string]bool
 }
 
 // clusterComponentVersionsByFieldKey maps the probe result of
@@ -153,6 +155,19 @@ func clusterComponentVersionsByFieldKey(v status.ClusterComponentVersions) map[s
 	return out
 }
 
+// awaitingAdoptionByFieldKey maps the KubeVirt and CDI adoption flags of the
+// probe to config.SettingField keys, like clusterComponentVersionsByFieldKey.
+func awaitingAdoptionByFieldKey(v status.ClusterComponentVersions) map[string]bool {
+	out := map[string]bool{}
+	if v.KubeVirtAwaitingAdoption {
+		out["versions.kubevirt"] = true
+	}
+	if v.CDIAwaitingAdoption {
+		out["versions.cdi"] = true
+	}
+	return out
+}
+
 // fetchClusterComponentVersionsCmd reads the running version of each
 // cluster-wide component from the live cluster. It does not fail on errors,
 // and Init() starts it, like detectStabilizerCmd. If the API is not
@@ -160,8 +175,10 @@ func clusterComponentVersionsByFieldKey(v status.ClusterComponentVersions) map[s
 // empty map as "use the configured value of this node".
 func fetchClusterComponentVersionsCmd() tea.Cmd {
 	return func() tea.Msg {
+		v := status.FetchClusterComponentVersions(kubectlBinPath)
 		return clusterComponentVersionsMsg{
-			versions: clusterComponentVersionsByFieldKey(status.FetchClusterComponentVersions(kubectlBinPath)),
+			versions:         clusterComponentVersionsByFieldKey(v),
+			awaitingAdoption: awaitingAdoptionByFieldKey(v),
 		}
 	}
 }

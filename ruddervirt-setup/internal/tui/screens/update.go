@@ -166,9 +166,10 @@ func UpdateRows() []UpdateRow {
 
 // UpdateRowCurrentValue renders the "Version" column for a
 // config.SettingField row. If the field is locked, it shows the lock reason.
-// If not, it shows the version in effect now (config.EffectiveVersion: the
-// newer of the configured value of this node and the version that the live
-// cluster runs).
+// If not, it shows the version in effect now (config.EffectiveVersion). For
+// a component that stabilizer also upgrades, that is the live HelmChart
+// spec.version. For Aileron, it is the newer of the configured value of this
+// node and the version that the live cluster runs.
 //
 // The two rows that are not a SettingField (ruddervirt-setup and OS) and the
 // Aileron row that stabilizer manages each have their own source of truth.
@@ -179,7 +180,13 @@ func UpdateRowCurrentValue(r UpdateRow, p UpdateViewParams) string {
 			return reason
 		}
 	}
-	return config.EffectiveVersion(r.Field, &p.Cfg, p.Versions)
+	current := config.EffectiveVersion(r.Field, &p.Cfg, p.Versions)
+	// A component version that the operator selected and did not apply yet.
+	// The live spec.version stays the current value until Apply patches it.
+	if pending, ok := config.PendingComponentVersion(r.Field, &p.Cfg, p.Versions); ok {
+		return fmt.Sprintf("%s (Apply -> %s)", current, pending)
+	}
+	return current
 }
 
 // UpdateRowHasUpgrade reports whether r has a version newer than the
@@ -579,7 +586,7 @@ func (m UpdateModel) ViewVersions(p UpdateViewParams) string {
 		}
 		if r.IsOSUpdate {
 			if v := osupdate.CurrentOSVersion(); v != "" {
-				return v
+				return "CoreOS " + v
 			}
 			return "-"
 		}

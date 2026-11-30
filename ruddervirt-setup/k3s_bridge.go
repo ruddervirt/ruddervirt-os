@@ -9,11 +9,11 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/config"
 	execpkg "ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/installsteps"
 	"ruddervirt-setup/internal/k3s"
-	"ruddervirt-setup/internal/kubevirt"
 	"ruddervirt-setup/internal/status"
 	versionspkg "ruddervirt-setup/internal/versions"
 )
@@ -177,7 +177,10 @@ func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...st
 			continue
 		}
 		desired := desiredClusterVersion(cfg, key)
-		if cmp, ok := versionspkg.CompareSemver(desired, running); ok && cmp > 0 {
+		// components.CompareVersions reads both the release tags
+		// ("v0.0.63") and the chart versions of the stabilizer catalog
+		// ("1.9.1+fix.1", "4.3.204").
+		if cmp, ok := components.CompareVersions(desired, running); ok && cmp > 0 {
 			return fmt.Sprintf("%s %s -> %s", strings.TrimPrefix(key, "versions."), running, desired), true
 		}
 	}
@@ -205,8 +208,17 @@ func clusterUpgradePending(cfg config.Config, live map[string]string, keys ...st
 // Unknown values do not block, like in clusterUpgradePending. An empty live
 // value (the probe failed, or the component is not installed yet on a new
 // install) does not show a change, so it never fails the step.
+//
+// The components that stabilizer also upgrades (config.ComponentFieldKeys)
+// are not checked here. Their live HelmChart is the truth and the last write
+// wins, so a change on the cluster during the session is not a conflict. The
+// step reads the live spec.version again and never downgrades it (see
+// ensureComponentVersion in internal/k3s).
 func clusterVersionConflict(cfg config.Config, live map[string]string, keys ...string) error {
 	for _, key := range keys {
+		if _, ok := config.ComponentFieldKeys[key]; ok {
+			continue
+		}
 		running := live[key]
 		desired := desiredClusterVersion(cfg, key)
 		if running == "" || desired == "" || running == desired {
@@ -331,7 +343,7 @@ func planApplyKubeOvn(cfg config.Config) string {
 	if server := k3s.NodeMembership(os.ReadFile).JoinServer; server != "" {
 		return "will run - labels this node kube-ovn/role=master and adds it to ovn-central (cluster at " + server + ")"
 	}
-	return "will run - applies kube-ovn CNI and waits for it to become healthy"
+	return "will run - creates the kube-ovn and kube-ovn-crds HelmCharts, or patches only spec.version of the existing ones; updates the kube-ovn HelmChartConfig when the control-plane nodes changed; waits for kube-ovn to become healthy"
 }
 
 // prepareK3sStepKeys are the cluster-scoped components that "Applying
@@ -349,30 +361,26 @@ var prepareK3sStepKeys = []string{"versions.multus", "versions.kubevirt", "versi
 // applyKubeOvnStep runs on each node, joining or not. It is the one
 // cluster-wide step with no join skip.
 //
-// It is the only thing that makes a new node part of the kube-ovn control
-// plane, and it has two effects on the node that nothing else has. It labels
-// this node kube-ovn/role=master. k3s applies the node-label of a
-// configuration file only at the first registration of a node, so a node
-// that joined without the label never gets it in another way. It also
-// renders the masterNodes value of the chart again from the live list of
-// control-plane nodes, which sets the replica count and the NODE_IPS raft
-// addresses of ovn-central.
+// On a fresh cluster it creates the HelmChartConfig kube-system/kube-ovn
+// with masterNodes (the live list of control-plane nodes), then the kube-ovn
+// HelmChart from the full manifest, and then the kube-ovn-crds HelmChart. It
+// labels those nodes kube-ovn/role=master.
 //
-// A skip of this step was the worst possible error. The next apply on the
-// first node labeled the joining node master, but it was not in NODE_IPS.
-// Thus it could get an ovn-central replica that is not a raft member.
+// When the kube-ovn HelmChart exists, stabilizer shares it, so this step
+// never rewrites it: it patches spec.version only. masterNodes is in the
+// HelmChartConfig, which only ruddervirt-setup writes. When a node joined,
+// the step labels the nodes and applies the HelmChartConfig with the new
+// list. That sets the ovn-central replica count and NODE_IPS, so the joining
+// node becomes a raft member. See syncKubeOvnMasterNodes in internal/k3s.
 //
-// An apply again limits itself and does not disrupt. If the version and the
-// node set did not change, the rendered HelmChart has the same bytes. Then
-// kubectl apply reports "unchanged", the generation of the resource does not
-// change, and the k3s helm-controller starts no job. The OVN rollout happens
-// exactly when the OVN membership really changed, which is exactly when it
-// must happen.
+// A skip of this step on a joining node is the worst possible error: the
+// node never joins ovn-central. An apply when nothing changed writes nothing
+// and starts no helm job.
 func applyKubeOvnStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 	const label = "Applying kube-ovn"
 	if server := joiningCluster(); server != "" {
 		ch <- stepOutputMsg(fmt.Sprintf(
-			"Joining the existing cluster at %s - applying kube-ovn so this node is labeled kube-ovn/role=master and joins ovn-central's raft", server))
+			"Joining the existing cluster at %s - applying kube-ovn masterNodes so this node joins ovn-central's raft", server))
 	}
 	if _, err := checkClusterVersions(cfg, []string{"versions.kubeovn"}); err != nil {
 		ch <- stepDoneMsg{Label: label, Err: err}
@@ -410,11 +418,9 @@ func prepareK3sStep(cfg config.Config, ch chan<- installsteps.StepMsg) {
 
 // planApplyManifests never uses a live cluster for most of what this step
 // does, on purpose. There can be no k3s API to ask yet (for example on the
-// first install, before k3s starts). kubectl apply and wait are idempotent
-// for the storage, kube-ovn, multus, and Aileron parts: a resource that is
-// already applied or Ready is a fast no-op. The KubeVirt and CDI
-// cluster-apply skip is different. Local markers alone can predict it (like
-// planKubeVirtCDIDownload), so the preview shows it explicitly.
+// first install, before k3s starts). Each part is a HelmChart object, and an
+// apply of a HelmChart that did not change is a fast no-op for
+// helm-controller.
 func planApplyManifests(cfg config.Config) string {
 	if line, ok := planClusterConflict(cfg, prepareK3sStepKeys...); ok {
 		return line
@@ -424,17 +430,9 @@ func planApplyManifests(cfg config.Config) string {
 	}
 	kubevirtVersion := resolveKubeVirtVersion(cfg)
 	cdiVersion := resolveCDIVersion(cfg)
-	kvNote := "will apply"
-	if kubevirt.KubeVirtClusterApplySatisfied(kubevirtVersion) {
-		kvNote = "already applied - skip"
-	}
-	cdiNote := "will apply"
-	if kubevirt.CDIClusterApplySatisfied(cdiVersion) {
-		cdiNote = "already applied - skip"
-	}
 	return fmt.Sprintf(
-		"will run - applies storage; KubeVirt %s (%s) and CDI %s (%s); Aileron unless a \"stabilizer\" HelmChart already manages it",
-		kubevirtVersion, kvNote, cdiVersion, cdiNote,
+		"will run - applies storage; creates the KubeVirt %s, CDI %s, multus-crd, and Multus %s HelmCharts, or patches only spec.version of an existing one (a kubectl-applied KubeVirt or CDI is left for stabilizer adoption); Aileron unless a \"stabilizer\" HelmChart already manages it",
+		kubevirtVersion, cdiVersion, resolveMultusVersion(cfg),
 	)
 }
 

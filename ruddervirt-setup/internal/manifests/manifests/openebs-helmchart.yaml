@@ -1,6 +1,7 @@
 # OpenEBS LVM LocalPV: block storage on each node, with no replication
-# between nodes. It is an alternative to Rook-Ceph. See manifests/rook-ceph
-# and manifests/longhorn for the other engines. Only the LVM engine is on.
+# between nodes. It is an alternative to Rook-Ceph. See
+# manifests/rook-ceph-*-helmchart.yaml and manifests/longhorn-helmchart.yaml
+# for the other engines. Only the LVM engine is on.
 # The other engines of the umbrella chart (Mayastor, ZFS LocalPV, Hostpath)
 # are off, so only the LVM CSI driver and its controller and node components
 # are deployed.

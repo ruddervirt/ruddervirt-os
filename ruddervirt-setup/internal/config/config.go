@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/k3s"
 	"ruddervirt-setup/internal/network"
@@ -300,6 +301,48 @@ type VersionCache struct {
 	// fields stay editable on all nodes, and clusterVersionFloor below
 	// merges the values.
 	ClusterVersions map[string]string
+	// AwaitingAdoption holds the field keys (versions.kubevirt,
+	// versions.cdi) of a component that runs from a kubectl apply of an
+	// older ruddervirt-setup and has no HelmChart yet. ruddervirt-setup does
+	// not upgrade it, because stabilizer adopts it first. The field locks.
+	AwaitingAdoption map[string]bool
+}
+
+// ComponentFieldKeys maps the SettingField key of each component that
+// stabilizer also upgrades to its key in the stabilizer catalog
+// (internal/components). For these fields, the live HelmChart spec.version
+// is the configured version, and the pickers offer only newer listed
+// versions.
+var ComponentFieldKeys = map[string]string{
+	"versions.kubeovn":  components.KubeOVN,
+	"versions.multus":   components.Multus,
+	"versions.kubevirt": components.KubeVirt,
+	"versions.cdi":      components.CDI,
+}
+
+// componentOptions returns the picker options of a component field: the
+// listed versions newer than the version in effect, newest first, then the
+// version in effect. Thus the picker never offers a downgrade, and the
+// current value stays selectable.
+func componentOptions(key string, c *Config, get func(*Config) string, versions VersionCache) []string {
+	comp := components.MustGet(ComponentFieldKeys[key])
+	current := clusterVersionFloor(key, get(c), versions)
+	out := comp.NewerListed(current)
+	if current != "" {
+		out = append(out, current)
+	}
+	return out
+}
+
+// awaitingAdoptionLocked locks the KubeVirt and CDI fields of a box whose
+// install has no HelmChart yet.
+func awaitingAdoptionLocked(key string) func(c *Config, versions VersionCache) (bool, string) {
+	return func(c *Config, versions VersionCache) (bool, string) {
+		if versions.AwaitingAdoption[key] {
+			return true, components.AwaitingAdoptionMessage
+		}
+		return false, ""
+	}
 }
 
 // SettingField connects one editable row of the Settings screen to the
@@ -416,8 +459,38 @@ var ClusterScopedVersionFields = []string{
 // undo it.
 //
 // versions.NewerVersion applies the same rule at apply time.
+//
+// The components that stabilizer also upgrades (ComponentFieldKeys) are
+// different. Their live HelmChart spec.version is the truth, and the last
+// write wins: when the cluster reports a version, that is the value, newer
+// or older than the configured one. Only when the cluster reports nothing
+// (no HelmChart yet, or no API) is the configured value used.
 func clusterVersionFloor(key, configured string, versions VersionCache) string {
+	if _, ok := ComponentFieldKeys[key]; ok {
+		if live := versions.ClusterVersions[key]; live != "" {
+			return live
+		}
+		return configured
+	}
 	return versionspkg.NewerVersion(configured, versions.ClusterVersions[key])
+}
+
+// PendingComponentVersion reports a version that the operator selected for
+// a component field and that is newer than the live version: the next Apply
+// patches spec.version to it. ok is false for every other field.
+func PendingComponentVersion(f SettingField, cfg *Config, versions VersionCache) (string, bool) {
+	if _, isComponent := ComponentFieldKeys[f.Key]; !isComponent {
+		return "", false
+	}
+	live := versions.ClusterVersions[f.Key]
+	configured := f.Get(cfg)
+	if live == "" || configured == "" || configured == live {
+		return "", false
+	}
+	if cmp, ok := components.CompareVersions(configured, live); ok && cmp > 0 {
+		return configured, true
+	}
+	return "", false
 }
 
 var SettingFields = []SettingField{
@@ -560,12 +633,11 @@ var SettingFields = []SettingField{
 		Key: "versions.kubeovn", Label: "kube-ovn", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.KubeOVN },
 		Options: func(c *Config, versions VersionCache) []string {
-			// This uses the allowlist that maintainers edit by hand
-			// (supported-versions.yaml), like KubeVirt and CDI below. It is
-			// not downloaded. A CNI component must never use an upstream
-			// release that was not tested.
-			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.KubeOVN,
-				clusterVersionFloor("versions.kubeovn", c.Versions.KubeOVN, versions))
+			// The versions come from the stabilizer catalog
+			// (internal/components), like Multus, KubeVirt, and CDI below.
+			// They are not downloaded. A CNI component must never use an
+			// upstream release that was not tested.
+			return componentOptions("versions.kubeovn", c, func(c *Config) string { return c.Versions.KubeOVN }, versions)
 		},
 		Set: func(c *Config, v string) error {
 			c.Versions.KubeOVN = v
@@ -576,9 +648,8 @@ var SettingFields = []SettingField{
 		Key: "versions.multus", Label: "Multus", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.Multus },
 		Options: func(c *Config, versions VersionCache) []string {
-			// The same allowlist reason as versions.kubeovn above.
-			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.Multus,
-				clusterVersionFloor("versions.multus", c.Versions.Multus, versions))
+			// The same catalog reason as versions.kubeovn above.
+			return componentOptions("versions.multus", c, func(c *Config) string { return c.Versions.Multus }, versions)
 		},
 		Set: func(c *Config, v string) error {
 			c.Versions.Multus = v
@@ -589,25 +660,25 @@ var SettingFields = []SettingField{
 		Key: "versions.kubevirt", Label: "KubeVirt", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.KubeVirt },
 		Options: func(c *Config, versions VersionCache) []string {
-			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.KubeVirt,
-				clusterVersionFloor("versions.kubevirt", c.Versions.KubeVirt, versions))
+			return componentOptions("versions.kubevirt", c, func(c *Config) string { return c.Versions.KubeVirt }, versions)
 		},
 		Set: func(c *Config, v string) error {
 			c.Versions.KubeVirt = v
 			return nil
 		},
+		Locked: awaitingAdoptionLocked("versions.kubevirt"),
 	},
 	{
 		Key: "versions.cdi", Label: "CDI", UpdateScreen: true,
 		Get: func(c *Config) string { return c.Versions.CDI },
 		Options: func(c *Config, versions VersionCache) []string {
-			return versionspkg.SupportedVersionsAtLeast(versionspkg.SupportedVersions.CDI,
-				clusterVersionFloor("versions.cdi", c.Versions.CDI, versions))
+			return componentOptions("versions.cdi", c, func(c *Config) string { return c.Versions.CDI }, versions)
 		},
 		Set: func(c *Config, v string) error {
 			c.Versions.CDI = v
 			return nil
 		},
+		Locked: awaitingAdoptionLocked("versions.cdi"),
 	},
 	{
 		Key: "versions.aileron", Label: "Aileron", UpdateScreen: true,
@@ -711,6 +782,12 @@ func EffectiveVersion(f SettingField, cfg *Config, versions VersionCache) string
 // because that version is always >= the cluster version (the pickers start
 // at clusterVersionFloor). Thus a cluster probe is safe to apply at any
 // time.
+//
+// The components that stabilizer also upgrades (ComponentFieldKeys) are
+// different: their configured value becomes the live spec.version, also
+// when it is lower than the configured one. The live HelmChart is the truth
+// for them. The probe runs once, when the menu starts, before the operator
+// selects a version.
 //
 // Callers save cfg when the returned slice is not empty. An empty slice
 // means that this node already agreed with the cluster, and nothing was

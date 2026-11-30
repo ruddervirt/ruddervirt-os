@@ -1,0 +1,40 @@
+# This installs the CRDs of Multus through the built-in helm-controller of
+# k3s: the NetworkAttachmentDefinition CRD
+# (network-attachment-definitions.k8s.cni.cncf.io) and the whereabouts CRDs.
+# Chart: rke2-multus-crd from rke2-charts.rancher.io, the CRD chart of the
+# same Rancher package as rke2-multus (manifests/multus.yaml).
+#
+# The rke2-multus chart does not include these CRDs. On real RKE2, the
+# rke2-multus-crd chart is a separate built-in HelmChart, but k3s has nothing
+# like it. PrepareK3sStep creates this HelmChart before manifests/multus.yaml
+# and before Aileron, because the Aileron chart applies its own
+# NetworkAttachmentDefinition ("egress-external").
+#
+# The version is not a setting. PrepareK3sStep puts in the catalog target of
+# multus (internal/components/stabilizer-components.json), for example
+# "4.3.204". rke2-charts publishes the two charts with the same versions.
+# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# spec.version only, and never applies this file over it.
+#
+# takeOwnership: true  -> Helm adopts the CRD that an older ruddervirt-setup
+#                         applied with kubectl (multus-crd.yaml).
+# forceConflicts: true -> the live CRD has another field manager (the
+#                         kubectl apply of an older ruddervirt-setup). Helm
+#                         takes the fields that conflict.
+# failurePolicy: abort -> helm-controller never uninstalls a failed release.
+#
+# The CRDs have helm.sh/resource-policy: keep. A delete of this HelmChart
+# does not delete the CRDs or any NetworkAttachmentDefinition.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: multus-crd
+  namespace: kube-system
+spec:
+  repo: https://rke2-charts.rancher.io
+  chart: rke2-multus-crd
+  version: __MULTUS_CRD_VERSION__
+  targetNamespace: kube-system
+  takeOwnership: true
+  forceConflicts: true
+  failurePolicy: abort

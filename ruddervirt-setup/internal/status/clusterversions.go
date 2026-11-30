@@ -44,6 +44,13 @@ type ClusterComponentVersions struct {
 	KubeVirt string
 	CDI      string
 	Aileron  string
+
+	// KubeVirtAwaitingAdoption and CDIAwaitingAdoption are true when the
+	// operator reports a version but there is no HelmChart: an older
+	// ruddervirt-setup installed it with kubectl apply, and stabilizer has
+	// not adopted it yet. KubeVirt and CDI then hold the operator version.
+	KubeVirtAwaitingAdoption bool
+	CDIAwaitingAdoption      bool
 }
 
 // clusterVersionTag runs a non-interactive `kubectl get ... -o jsonpath=...`
@@ -66,6 +73,20 @@ func clusterVersionTag(kubectlBin string, args ...string) string {
 		return ""
 	}
 	return normalizeVersionTag(string(out))
+}
+
+// clusterHelmChartVersion returns spec.version of the HelmChart
+// kube-system/name, with only whitespace removed. It is "" when the
+// HelmChart is missing or the API cannot be read.
+func clusterHelmChartVersion(kubectlBin, name string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), StatusCheckTimeout)
+	defer cancel()
+	out, err := exec.RunNonInteractive(ctx, kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", name,
+		"-o", "jsonpath={.spec.version}").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // normalizeVersionTag removes whitespace from a jsonpath result and adds the
@@ -103,36 +124,34 @@ func FetchClusterComponentVersions(kubectlBin string) ClusterComponentVersions {
 
 	v := ClusterComponentVersions{Reachable: true}
 
-	// The three k3s HelmChart CRs (helm.cattle.io/v1) hold the version that
-	// the chart must install in spec.version. That is the declared version,
-	// not the rolled-out version. If a helm-install Job is running or
-	// failed, the value is ahead of the real state. This is on purpose. It
-	// is the value that ruddervirt-setup wrote and can apply again, so it is
-	// the correct value to merge with the configuration of a node. The
-	// Aileron row already shows the applied and the declared versions for
-	// the case where stabilizer manages Aileron (see
-	// UpdateModel.ViewVersions).
-	v.KubeOVN = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "kube-ovn",
-		"-o", "jsonpath={.spec.version}")
-	v.Multus = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "multus",
-		"-o", "jsonpath={.spec.version}")
+	// The component HelmCharts (kube-ovn, multus, kubevirt, cdi) are shared
+	// with stabilizer, which upgrades them too. Their live spec.version is
+	// the truth, so it is read as it is, with no "v" added: it is a chart
+	// version from the stabilizer catalog, for example "1.9.1+fix.1" or
+	// "4.3.204". It is the declared version, not the rolled-out version, on
+	// purpose: it is the value that the next change starts from.
+	v.KubeOVN = clusterHelmChartVersion(kubectlBin, "kube-ovn")
+	v.Multus = clusterHelmChartVersion(kubectlBin, "multus")
 	v.Aileron = clusterVersionTag(kubectlBin, "-n", "kube-system", "get", "helmchart.helm.cattle.io", "aileron",
 		"-o", "jsonpath={.spec.version}")
 
-	// The operators of KubeVirt and CDI reconcile them, so their status
-	// shows what really runs. That is better than a declared value.
-	// status.observedKubeVirtVersion and observedVersion change only after
-	// the operator finished the rollout of the new version. During an
-	// upgrade, they still show the old version. That is the correct answer,
-	// and it prevents a record of a half-finished upgrade as done.
-	//
-	// The resource names are the same as in the readiness probes in
-	// status.go. The KubeVirt CR has a namespace (kubevirt/kubevirt), and
-	// the CDI CR applies to the full cluster (cdi).
-	v.KubeVirt = clusterVersionTag(kubectlBin, "-n", "kubevirt", "get", "kubevirt", "kubevirt",
-		"-o", "jsonpath={.status.observedKubeVirtVersion}")
-	v.CDI = clusterVersionTag(kubectlBin, "get", "cdi", "cdi",
-		"-o", "jsonpath={.status.observedVersion}")
+	// KubeVirt and CDI have a HelmChart on a fresh install. An older
+	// ruddervirt-setup installed them with kubectl apply, so such a box has
+	// no HelmChart until stabilizer adopts them. Then the operator CR is the
+	// only source of the running version. The resource names are the same
+	// as in the readiness probes in status.go.
+	v.KubeVirt = clusterHelmChartVersion(kubectlBin, "kubevirt")
+	if v.KubeVirt == "" {
+		v.KubeVirt = clusterVersionTag(kubectlBin, "-n", "kubevirt", "get", "kubevirt", "kubevirt",
+			"-o", "jsonpath={.status.observedKubeVirtVersion}")
+		v.KubeVirtAwaitingAdoption = v.KubeVirt != ""
+	}
+	v.CDI = clusterHelmChartVersion(kubectlBin, "cdi")
+	if v.CDI == "" {
+		v.CDI = clusterVersionTag(kubectlBin, "get", "cdi", "cdi",
+			"-o", "jsonpath={.status.observedVersion}")
+		v.CDIAwaitingAdoption = v.CDI != ""
+	}
 
 	return v
 }

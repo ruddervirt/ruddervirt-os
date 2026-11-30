@@ -403,3 +403,41 @@ func TestUpdateModelViewVersionsUpgradeIcon(t *testing.T) {
 		t.Error("OS Packages row should NOT show the upgrade icon (OSUpdateAvailable=false)")
 	}
 }
+
+// TestUpdateRowComponentValue: a component row shows the live HelmChart
+// version, a selection that Apply will patch, or the adoption wait.
+func TestUpdateRowComponentValue(t *testing.T) {
+	var kubevirt UpdateRow
+	for _, r := range UpdateRows() {
+		if r.Field.Key == "versions.kubevirt" {
+			kubevirt = r
+		}
+	}
+	if kubevirt.Field.Key == "" {
+		t.Fatal("no versions.kubevirt row")
+	}
+	cfg := config.DefaultConfig()
+	cfg.Versions.KubeVirt = "1.8.2"
+	live := config.VersionCache{ClusterVersions: map[string]string{"versions.kubevirt": "1.9.1"}}
+
+	p := UpdateViewParams{Cfg: cfg, Versions: live}
+	if got := UpdateRowCurrentValue(kubevirt, p); got != "1.9.1" {
+		t.Errorf("value = %q, want the live 1.9.1", got)
+	}
+	if !UpdateRowHasUpgrade(kubevirt, p) {
+		t.Error("no upgrade shown, but 1.9.1+fix.1 is listed")
+	}
+
+	p.Cfg.Versions.KubeVirt = "1.9.1+fix.1"
+	if got := UpdateRowCurrentValue(kubevirt, p); got != "1.9.1 (Apply -> 1.9.1+fix.1)" {
+		t.Errorf("value = %q, want the pending patch shown", got)
+	}
+
+	p.Versions.AwaitingAdoption = map[string]bool{"versions.kubevirt": true}
+	if got := UpdateRowCurrentValue(kubevirt, p); got != "waiting for stabilizer adoption" {
+		t.Errorf("value = %q, want the adoption wait", got)
+	}
+	if UpdateRowHasUpgrade(kubevirt, p) {
+		t.Error("an upgrade shown for an install that waits for adoption")
+	}
+}

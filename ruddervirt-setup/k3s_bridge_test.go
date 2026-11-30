@@ -473,15 +473,17 @@ func TestDesiredClusterVersionMatchesWhatTheStepsApply(t *testing.T) {
 }
 
 // TestClusterVersionConflict tests the check that each cluster-wide step
-// runs before it writes. It must fail when the cluster is no longer at the
-// version that this session saw (another node upgraded during the session).
-// It must use the "never downgrade" check when the session never saw a
-// version. It must never block on unknown values, or on a component that
-// already matches.
+// runs before it writes. For Aileron, it must fail when the cluster is no
+// longer at the version that this session saw (another node upgraded during
+// the session), and use the "never downgrade" check when the session never
+// saw a version. It must never block on unknown values, or on a component
+// that already matches. The components that stabilizer also upgrades are
+// never a conflict: their live HelmChart is the truth, and the step itself
+// refuses a downgrade.
 func TestClusterVersionConflict(t *testing.T) {
 	base := config.DefaultConfig()
-	base.Versions.Multus = "v4.4.0" // what this node is about to apply
-	keys := []string{"versions.multus"}
+	base.Versions.Aileron = "v0.0.70" // what this node is about to apply
+	keys := []string{"versions.aileron"}
 
 	cases := []struct {
 		name     string
@@ -491,44 +493,33 @@ func TestClusterVersionConflict(t *testing.T) {
 	}{
 		{
 			name:     "cluster unchanged since session start - this node's upgrade proceeds",
-			baseline: map[string]string{"versions.multus": "v4.3.118"},
-			live:     map[string]string{"versions.multus": "v4.3.118"},
+			baseline: map[string]string{"versions.aileron": "v0.0.63"},
+			live:     map[string]string{"versions.aileron": "v0.0.63"},
 		},
 		{
 			name:     "another node upgraded mid-session - fail",
-			baseline: map[string]string{"versions.multus": "v4.3.118"},
-			live:     map[string]string{"versions.multus": "v4.3.200"},
-			wantErr:  "changed on the cluster from v4.3.118 to v4.3.200 while this session was open",
+			baseline: map[string]string{"versions.aileron": "v0.0.63"},
+			live:     map[string]string{"versions.aileron": "v0.0.65"},
+			wantErr:  "changed on the cluster from v0.0.63 to v0.0.65 while this session was open",
 		},
 		{
-			name:     "another node moved past this node's pick mid-session - fail",
-			baseline: map[string]string{"versions.multus": "v4.3.118"},
-			live:     map[string]string{"versions.multus": "v4.5.0"},
-			wantErr:  "changed on the cluster",
-		},
-		{
-			name:     "cluster already runs exactly what this node applies - re-run / same pick, no conflict",
-			baseline: map[string]string{"versions.multus": "v4.3.118"},
-			live:     map[string]string{"versions.multus": "v4.4.0"},
+			name:     "cluster already runs exactly what this node applies - no conflict",
+			baseline: map[string]string{"versions.aileron": "v0.0.63"},
+			live:     map[string]string{"versions.aileron": "v0.0.70"},
 		},
 		{
 			name:    "no baseline, cluster newer - refuse the downgrade",
-			live:    map[string]string{"versions.multus": "v4.5.0"},
+			live:    map[string]string{"versions.aileron": "v0.0.80"},
 			wantErr: "does not downgrade",
 		},
 		{
 			name: "no baseline, cluster older - a real upgrade, proceed",
-			live: map[string]string{"versions.multus": "v4.3.118"},
+			live: map[string]string{"versions.aileron": "v0.0.63"},
 		},
 		{
 			name:     "probe failed / not installed yet - unknown never blocks",
-			baseline: map[string]string{"versions.multus": "v4.3.118"},
+			baseline: map[string]string{"versions.aileron": "v0.0.63"},
 			live:     map[string]string{},
-		},
-		{
-			name:     "other components' changes don't fail this step",
-			baseline: map[string]string{"versions.kubevirt": "v1.9.1"},
-			live:     map[string]string{"versions.kubevirt": "v1.10.0", "versions.multus": "v4.4.0"},
 		},
 	}
 	for _, c := range cases {
@@ -541,5 +532,19 @@ func TestClusterVersionConflict(t *testing.T) {
 		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
 			t.Errorf("%s: clusterVersionConflict() = %v, want an error containing %q", c.name, err, c.wantErr)
 		}
+	}
+}
+
+// TestClusterVersionConflictIgnoresComponents: stabilizer can move a
+// component HelmChart while this session is open. That is not a conflict,
+// in either direction, and it must not fail Apply.
+func TestClusterVersionConflictIgnoresComponents(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Versions.Multus = "4.3.204"
+	cfg.Versions.KubeVirt = "1.9.1"
+	cfg.ClusterBaseline = map[string]string{"versions.multus": "v4.3.017", "versions.kubevirt": "1.8.2"}
+	live := map[string]string{"versions.multus": "v4.3.118", "versions.kubevirt": "1.9.1+fix.1"}
+	if err := clusterVersionConflict(cfg, live, "versions.multus", "versions.kubevirt"); err != nil {
+		t.Errorf("clusterVersionConflict() = %v, want nil for components that stabilizer also upgrades", err)
 	}
 }

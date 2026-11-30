@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/config"
 	"ruddervirt-setup/internal/network"
 	"ruddervirt-setup/internal/stabilizer/settings"
 	"ruddervirt-setup/internal/tui/pipeline"
-	versionspkg "ruddervirt-setup/internal/versions"
 )
 
 func TestClampScroll(t *testing.T) {
@@ -99,25 +99,17 @@ func TestHomeMenuUpdateAvailableIcon(t *testing.T) {
 		t.Error("update row should show the upgrade icon when k3s has a newer version available")
 	}
 
-	// Use the newest supported release for each component from the manual
-	// allowlist, not Default*Version. default-versions.yaml can be older
-	// than supported-versions.yaml. That makes the default version look
-	// upgradable, and this "nothing available" case no longer tests
-	// anything. K3s and Aileron are not set. Their Options come from a fetch
-	// cache, which is empty here, so they report no upgrade for any value.
-	newest := func(all []string) string {
-		sorted := versionspkg.SupportedVersionsAtLeast(all, "")
-		if len(sorted) == 0 {
-			return ""
-		}
-		return sorted[0]
-	}
+	// Use the target of each component in the stabilizer catalog, which is
+	// its newest listed version. K3s and Aileron are not set. Their Options
+	// come from a fetch cache, which is empty here, so they report no
+	// upgrade for any value.
+	target := func(key string) string { return components.MustGet(key).Target }
 	upToDate := model{
 		cfg: config.Config{Versions: config.VersionsConfig{
-			KubeOVN:  newest(versionspkg.SupportedVersions.KubeOVN),
-			Multus:   newest(versionspkg.SupportedVersions.Multus),
-			KubeVirt: newest(versionspkg.SupportedVersions.KubeVirt),
-			CDI:      newest(versionspkg.SupportedVersions.CDI),
+			KubeOVN:  target(components.KubeOVN),
+			Multus:   target(components.Multus),
+			KubeVirt: target(components.KubeVirt),
+			CDI:      target(components.CDI),
 		}},
 		termWidth:  120,
 		termHeight: 40,

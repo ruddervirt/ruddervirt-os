@@ -1,0 +1,31 @@
+# This installs the embedded chart internal/manifests/charts/ruddervirt-storage
+# through the built-in helm-controller of k3s. The chart is not published.
+# spec.chartContent holds the chart archive as base64, which
+# manifests.PackageChart makes from the embedded copy. The archive bytes are
+# the same on each run, so an apply with no change starts no Helm upgrade.
+#
+# PrepareK3sStep in internal/k3s/k3s.go applies this file two times, as two
+# releases (see values.yaml of the chart):
+#   __RELEASE_NAME__ = ruddervirt-storage:          the StorageClass and the
+#                      VolumeSnapshotClass, after the engine is ready.
+#   __RELEASE_NAME__ = ruddervirt-storage-profiles: the CDI StorageProfile,
+#                      after CDI registers the StorageProfile CRD (openebs
+#                      only).
+#
+# takeOwnership: true -> Helm adopts the objects that an older ruddervirt-setup
+#                        applied with kubectl, and the StorageProfile that CDI
+#                        makes for each StorageClass.
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: __RELEASE_NAME__
+  namespace: kube-system
+spec:
+  chartContent: __CHART_CONTENT__
+  targetNamespace: kube-system
+  takeOwnership: true
+  failurePolicy: abort
+  valuesContent: |-
+    engine: "__ENGINE__"
+    classes: __CLASSES__
+    profiles: __PROFILES__

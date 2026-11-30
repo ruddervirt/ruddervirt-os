@@ -2,8 +2,9 @@
 # (helm.cattle.io/v1), like multus.yaml.
 #
 # Chart: kubeovn/kube-ovn-v2. It puts its CRDs in crds/, so helm never
-# upgrades or deletes them. When the version changes, you must apply the CRD
-# upgrades manually.
+# upgrades or deletes them. The kube-ovn-crds HelmChart
+# (kube-ovn-crds-helmchart.yaml) carries the CRDs of each release, and an
+# upgrade moves it first.
 #
 # Do not delete this HelmChart CR. The finalizer of the k3s helm-controller
 # runs `helm uninstall`, which removes the CNI workloads (the CRDs stay).
@@ -18,10 +19,19 @@
 #                           script installed (with the same names), and do
 #                           not fail on them.
 #
-# This file is a template, and the code does not apply it as it is. Before
-# the apply, applyKubeOvn (internal/k3s/k3s.go) puts in the chart version,
-# the pod and service CIDRs, the pod gateway, and the control-plane node IPs
-# below. The values come from the network and version settings of
+# The code uses this file only to create the HelmChart on a fresh install.
+# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# spec.version only. It never applies this file over it and never rewrites
+# its valuesContent, because stabilizer changes the same HelmChart.
+#
+# masterNodes is not in this file. kube-ovn-config.yaml, a HelmChartConfig
+# that only ruddervirt-setup writes, holds it, so a joining node can change
+# it without a write to this shared HelmChart. HelmCharts that an older
+# ruddervirt-setup made still have masterNodes here, and the HelmChartConfig
+# overrides it.
+#
+# On a fresh install, applyKubeOvn (internal/k3s/k3s.go) puts in the chart
+# version, the pod and service CIDRs, and the pod gateway below. The values come from the network and version settings of
 # ruddervirt-setup and from the live cluster state. The join CIDR is not a
 # setting. It is internal to kube-ovn and stays fixed here.
 ---
@@ -39,7 +49,6 @@ spec:
   failurePolicy: abort
   takeOwnership: true
   valuesContent: |-
-    masterNodes: [__MASTER_NODES__]
     networking:
       stack: IPv4
       pods:

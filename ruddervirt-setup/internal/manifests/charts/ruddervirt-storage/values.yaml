@@ -1,0 +1,12 @@
+# The storage engine: openebs, longhorn, or rook-ceph. ruddervirt-setup sets
+# it from storage.engine. The templates render nothing for any other value.
+engine: ""
+
+# ruddervirt-setup installs this chart as two releases. The CDI
+# StorageProfile needs the StorageProfile CRD, and the CDI operator registers
+# that CRD only after CDI rolls out. The StorageClass must exist before that,
+# because CDI makes a StorageProfile for each StorageClass. Thus:
+#   release "ruddervirt-storage":          classes: true,  profiles: false
+#   release "ruddervirt-storage-profiles": classes: false, profiles: true
+classes: true
+profiles: false

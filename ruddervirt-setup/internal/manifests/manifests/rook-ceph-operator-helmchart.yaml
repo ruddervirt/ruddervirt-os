@@ -1,4 +1,5 @@
-# Rook Ceph Operator
+# Rook Ceph Operator. manifests/rook-ceph-cluster-helmchart.yaml has the
+# CephCluster.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:

@@ -15,7 +15,7 @@ type Placeholder struct {
 	Value string
 }
 
-// RenderAndApply writes the embedded manifest to disk and reads it back.
+// RenderAndApply writes the embedded manifest to disk for the operator.
 // Then it replaces the placeholders, writes the result to a temporary file,
 // and runs kubectl apply on it. These callers use it with the same bytes:
 // applyKubeOvn in internal/k3s, ApplyAileron in internal/aileron,
@@ -40,8 +40,10 @@ func RenderAndApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg,
 	if err := WriteManifestFile(ch, wrap, write, manifestFile); err != nil {
 		return err
 	}
-	templatePath := "/etc/ruddervirt/manifests/" + manifestFile
-	data, err := os.ReadFile(templatePath)
+	// Render from the embedded bytes. They are the same bytes that
+	// WriteManifestFile just wrote to disk, and a read from memory lets
+	// unit tests run the callers without a file that root owns.
+	data, err := manifestsFS.ReadFile("manifests/" + manifestFile)
 	if err != nil {
 		return err
 	}
@@ -50,9 +52,7 @@ func RenderAndApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg,
 
 // renderSubstituteApply is the second half of RenderAndApply: the
 // replacement, the temporary file, and the apply. It is a separate function
-// so that unit tests can give it test template bytes. RenderAndApply reads
-// the template from a fixed OS path that root owns, and a test process
-// without privilege cannot put a file there.
+// so that unit tests can give it test template bytes.
 func renderSubstituteApply(ch chan<- exec.StepMsg, wrap func(line string) exec.StepMsg, kubectlBin, tempFilePrefix string, data []byte, placeholders []Placeholder) error {
 	rendered := string(data)
 	for _, p := range placeholders {

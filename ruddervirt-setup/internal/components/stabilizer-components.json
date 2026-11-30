@@ -1,0 +1,190 @@
+{
+  "components": [
+    {
+      "key": "kubevirt",
+      "helmchart": "kubevirt",
+      "chart": "oci://ghcr.io/ruddervirt/charts/kubevirt",
+      "target": "1.9.1+fix.1",
+      "versions": [
+        {
+          "version": "1.8.2"
+        },
+        {
+          "version": "1.9.1"
+        },
+        {
+          "version": "1.9.1+fix.1",
+          "follows_image_tag": true
+        }
+      ],
+      "max_minor_step": 1,
+      "observed": {
+        "kind": "kubevirt",
+        "namespace": "kubevirt",
+        "name": "kubevirt"
+      },
+      "adopt": {
+        "target_namespace": "kubevirt",
+        "operator_deployment": "virt-operator"
+      },
+      "summary": "KubeVirt, the VM runtime. Every VM on the cluster runs on it.",
+      "detail": "The operator upgrades virt-api, virt-controller and virt-handler in place. Running VMs keep running, but in-flight migrations fail and console connections drop while virt-api and virt-handler are replaced. The first upgrade after ruddervirt-os adopts an install also rolls out the components once, because the chart then adds uninstallStrategy."
+    },
+    {
+      "key": "cdi",
+      "helmchart": "cdi",
+      "chart": "oci://ghcr.io/ruddervirt/charts/cdi",
+      "target": "1.65.0",
+      "versions": [
+        {
+          "version": "1.64.0"
+        },
+        {
+          "version": "1.65.0"
+        }
+      ],
+      "max_minor_step": 1,
+      "observed": {
+        "kind": "cdi",
+        "name": "cdi"
+      },
+      "adopt": {
+        "target_namespace": "cdi",
+        "operator_deployment": "cdi-operator",
+        "after": "kubevirt"
+      },
+      "summary": "CDI, the disk importer. Builds and clones import their disks through it.",
+      "detail": "An upgrade restarts the CDI controller, API server and upload proxy. Imports in progress can fail and are retried by CDI."
+    },
+    {
+      "key": "kube-ovn-crds",
+      "helmchart": "kube-ovn-crds",
+      "chart": "oci://ghcr.io/ruddervirt/charts/kube-ovn-crds",
+      "target": "1.15.35",
+      "versions": [
+        {
+          "version": "1.15.19"
+        },
+        {
+          "version": "1.15.24"
+        },
+        {
+          "version": "1.15.32"
+        },
+        {
+          "version": "1.15.35"
+        }
+      ],
+      "max_minor_step": 0,
+      "adopt": {
+        "target_namespace": "kube-system",
+        "version_of": "kube-ovn"
+      },
+      "crds": [
+        "vpc-dnses.kubeovn.io",
+        "switch-lb-rules.kubeovn.io",
+        "vpc-nat-gateways.kubeovn.io",
+        "vpc-egress-gateways.kubeovn.io",
+        "iptables-eips.kubeovn.io",
+        "iptables-fip-rules.kubeovn.io",
+        "iptables-dnat-rules.kubeovn.io",
+        "iptables-snat-rules.kubeovn.io",
+        "ovn-eips.kubeovn.io",
+        "ovn-fips.kubeovn.io",
+        "ovn-snat-rules.kubeovn.io",
+        "ovn-dnat-rules.kubeovn.io",
+        "vpcs.kubeovn.io",
+        "ips.kubeovn.io",
+        "vips.kubeovn.io",
+        "subnets.kubeovn.io",
+        "ippools.kubeovn.io",
+        "vlans.kubeovn.io",
+        "provider-networks.kubeovn.io",
+        "security-groups.kubeovn.io",
+        "qos-policies.kubeovn.io"
+      ],
+      "summary": "The Kube-OVN CRDs, which the kube-ovn chart installs once and never upgrades.",
+      "detail": "An upgrade applies the CRDs of the new release. The CRDs only gain or loosen fields within a minor release, so nothing restarts and existing objects stay valid. kube-ovn upgrades only after its CRDs are at least as new."
+    },
+    {
+      "key": "kube-ovn",
+      "helmchart": "kube-ovn",
+      "chart": "kube-ovn-v2",
+      "repo": "https://kubeovn.github.io/kube-ovn/",
+      "target": "v1.15.35",
+      "versions": [
+        {
+          "version": "v1.15.19"
+        },
+        {
+          "version": "v1.15.24"
+        },
+        {
+          "version": "v1.15.32"
+        },
+        {
+          "version": "v1.15.35"
+        }
+      ],
+      "max_minor_step": 0,
+      "workloads": [
+        {
+          "kind": "daemonset",
+          "namespace": "kube-system",
+          "name": "ovs-ovn"
+        },
+        {
+          "kind": "daemonset",
+          "namespace": "kube-system",
+          "name": "kube-ovn-cni"
+        },
+        {
+          "kind": "deployment",
+          "namespace": "kube-system",
+          "name": "kube-ovn-controller"
+        },
+        {
+          "kind": "deployment",
+          "namespace": "kube-system",
+          "name": "ovn-central"
+        }
+      ],
+      "crds_from": "kube-ovn-crds",
+      "summary": "Kube-OVN, the cluster network (CNI).",
+      "detail": "The pod network, and with it the NATS connection of this zone, depends on it. If the upgrade fails, the zone can go dark, and only someone on the box can recover it. The status record written before the patch is then the last report."
+    },
+    {
+      "key": "multus",
+      "helmchart": "multus",
+      "chart": "rke2-multus",
+      "repo": "https://rke2-charts.rancher.io",
+      "target": "4.3.204",
+      "versions": [
+        {
+          "version": "v4.3.017"
+        },
+        {
+          "version": "v4.3.118"
+        },
+        {
+          "version": "4.3.204"
+        }
+      ],
+      "max_minor_step": 0,
+      "workloads": [
+        {
+          "kind": "daemonset",
+          "namespace": "kube-system",
+          "name": "multus"
+        }
+      ],
+      "claim": {
+        "workload": "multus",
+        "container": "kube-rke2-multus"
+      },
+      "summary": "Multus, which attaches VMs to their secondary networks.",
+      "detail": "An upgrade restarts the multus DaemonSet on every node. Running VMs keep their interfaces. A VM that starts during the rollout can fail to attach and is retried."
+    }
+  ],
+  "helmchart_namespace": "kube-system"
+}

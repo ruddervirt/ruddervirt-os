@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# The storage objects of ruddervirt that are not part of an engine chart:
+# the VolumeSnapshotClass of each engine, and the StorageClass and the CDI
+# StorageProfile of OpenEBS. ruddervirt-setup embeds this chart and installs
+# it with the HelmChart in manifests/ruddervirt-storage-helmchart.yaml
+# (spec.chartContent). It is not published.
+apiVersion: v2
+name: ruddervirt-storage
+description: Storage classes, snapshot classes, and storage profiles of ruddervirt
+type: application
+version: 0.1.0

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 k3s: v1.37.2+k3s1
 aileron: v0.0.63
-kubevirt: v1.9.1
-cdi: v1.65.0
+kubevirt: "1.9.1+fix.1"
+cdi: "1.65.0"
 stabilizer: v0.0.63
-kubeovn: v1.15.32
-multus: v4.3.118
+kubeovn: v1.15.35
+multus: "4.3.204"

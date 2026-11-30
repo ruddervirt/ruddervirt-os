@@ -1,0 +1,40 @@
+{{- /*
+The CDI StorageProfile override of OpenEBS.
+
+CDI has built-in default accessMode and volumeMode values for well-known
+provisioners (Ceph RBD, Longhorn, and others), but it does not know
+local.csi.openebs.io. Without this override, status.claimPropertySets of the
+automatically created "openebs-lvm" StorageProfile stays empty. Then CDI
+cannot fill in the PVC template of a DataVolume, and each VM whose disk uses
+this StorageClass fails to provision with ErrClaimNotValid ("Spec is missing
+accessMode and cannot get access mode from StorageProfile openebs-lvm"). The
+VM, and anything that waits for it (for example the build coordinator of
+Aileron), then waits forever.
+
+CDI makes this StorageProfile itself when the StorageClass appears. The
+HelmChart of the "ruddervirt-storage-profiles" release has takeOwnership:
+true, so Helm adopts it.
+
+cloneStrategy: copy forces the host-assisted (byte-copy) clone path of CDI.
+Without this override, CDI selects "snapshot" cloning, because
+templates/volumesnapshotclass.yaml registers a VolumeSnapshotClass for this
+provisioner. But the LVM-LocalPV CSI driver can only create snapshots. It
+cannot restore a PVC from a snapshot: CreateVolume with a snapshot source
+always fails with "rpc error: code = Unimplemented". Thus each clone (for
+example when Aileron clones its cached source image into the disk of a new
+VM) tries again forever and never completes.
+*/}}
+{{- if and .Values.profiles (eq .Values.engine "openebs") }}
+apiVersion: cdi.kubevirt.io/v1beta1
+kind: StorageProfile
+metadata:
+  name: openebs-lvm
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  cloneStrategy: copy
+  claimPropertySets:
+    - accessModes:
+        - ReadWriteOnce
+      volumeMode: Filesystem
+{{- end }}

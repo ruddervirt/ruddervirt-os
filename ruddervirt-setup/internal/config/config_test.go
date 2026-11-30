@@ -250,33 +250,24 @@ func TestClusterScopedVersionFieldsMatchSettingFields(t *testing.T) {
 	}
 }
 
-// TestEffectiveVersionPrefersTheNewerOfConfigAndCluster: the value column
-// and the upgrade arrow of the Update screen both use this function, so it
-// must handle both cases. An old node configuration loses to the cluster. A
-// version that the operator just selected, and did not apply yet, wins over
-// the cluster.
-func TestEffectiveVersionPrefersTheNewerOfConfigAndCluster(t *testing.T) {
-	var kubevirt SettingField
-	for _, f := range SettingFields {
-		if f.Key == "versions.kubevirt" {
-			kubevirt = f
-		}
-	}
-	if kubevirt.Get == nil {
-		t.Fatal("versions.kubevirt is no longer a SettingField")
-	}
-
+// TestEffectiveVersionUsesTheLiveComponentVersion: for a component that
+// stabilizer also upgrades, the live HelmChart spec.version is the
+// configured version, newer or older than the value in the configuration
+// file. A selection that is not applied yet shows through
+// PendingComponentVersion, not as the current value.
+func TestEffectiveVersionUsesTheLiveComponentVersion(t *testing.T) {
+	kubevirt := fieldByKey(t, "versions.kubevirt")
 	cases := []struct {
 		name       string
 		configured string
 		cluster    string
 		want       string
+		pending    string
 	}{
-		{"cluster ahead of a stale node config", "v1.9.0", "v1.9.1", "v1.9.1"},
-		{"operator picked an upgrade not yet applied", "v1.10.0", "v1.9.1", "v1.10.0"},
-		{"agreement", "v1.9.1", "v1.9.1", "v1.9.1"},
-		{"cluster unknown falls back to config", "v1.9.1", "", "v1.9.1"},
-		{"unparseable cluster value never wins", "v1.9.1", "vnot-semver", "v1.9.1"},
+		{"cluster ahead of a stale node config", "1.8.2", "1.9.1", "1.9.1", ""},
+		{"cluster behind the node config: the cluster wins", "1.9.1+fix.1", "1.9.1", "1.9.1", "1.9.1+fix.1"},
+		{"agreement", "1.9.1", "1.9.1", "1.9.1", ""},
+		{"cluster unknown falls back to config", "1.9.1", "", "1.9.1", ""},
 	}
 	for _, c := range cases {
 		cfg := DefaultConfig()
@@ -285,15 +276,35 @@ func TestEffectiveVersionPrefersTheNewerOfConfigAndCluster(t *testing.T) {
 		if got := EffectiveVersion(kubevirt, &cfg, versions); got != c.want {
 			t.Errorf("%s: EffectiveVersion(configured=%q, cluster=%q) = %q, want %q", c.name, c.configured, c.cluster, got, c.want)
 		}
+		got, ok := PendingComponentVersion(kubevirt, &cfg, versions)
+		if got != c.pending || ok != (c.pending != "") {
+			t.Errorf("%s: PendingComponentVersion = %q, %v, want %q", c.name, got, ok, c.pending)
+		}
 	}
+}
 
-	// A field with no version from the cluster does not change. The map uses
-	// SettingField.Key, and per-node fields are never in it.
+// TestEffectiveVersionAileronKeepsTheNewer: Aileron is not a component of
+// the stabilizer catalog, so it keeps the newer of the configured and the
+// cluster version.
+func TestEffectiveVersionAileronKeepsTheNewer(t *testing.T) {
+	aileron := fieldByKey(t, "versions.aileron")
 	cfg := DefaultConfig()
-	cfg.Versions.KubeVirt = "v1.9.1"
-	if got := EffectiveVersion(kubevirt, &cfg, VersionCache{}); got != "v1.9.1" {
-		t.Errorf("EffectiveVersion with an empty cache = %q, want the configured %q", got, "v1.9.1")
+	cfg.Versions.Aileron = "v0.0.70"
+	versions := VersionCache{ClusterVersions: map[string]string{"versions.aileron": "v0.0.63"}}
+	if got := EffectiveVersion(aileron, &cfg, versions); got != "v0.0.70" {
+		t.Errorf("EffectiveVersion(aileron) = %q, want the newer configured v0.0.70", got)
 	}
+}
+
+func fieldByKey(t *testing.T, key string) SettingField {
+	t.Helper()
+	for _, f := range SettingFields {
+		if f.Key == key {
+			return f
+		}
+	}
+	t.Fatalf("%s is no longer a SettingField", key)
+	return SettingField{}
 }
 
 // TestEffectiveVersionFloorsThePickerAtTheClusterVersion: the pickers of
@@ -329,40 +340,35 @@ func TestEffectiveVersionFloorsThePickerAtTheClusterVersion(t *testing.T) {
 	}
 }
 
-// TestReconcileClusterVersionsIsUpwardOnly tests the safety property of the
-// design that reads versions from the cluster. A cluster probe can arrive at
-// any time, also immediately after an operator selected an upgrade. Thus it
-// must only raise an old value and never lower a selected value.
-func TestReconcileClusterVersionsIsUpwardOnly(t *testing.T) {
-	t.Run("raises a stale node config to what the cluster runs", func(t *testing.T) {
+// TestReconcileClusterVersions: a component that stabilizer also upgrades
+// takes the live HelmChart version in both directions. Aileron only moves
+// up.
+func TestReconcileClusterVersions(t *testing.T) {
+	t.Run("a component takes the live version, up or down", func(t *testing.T) {
 		cfg := DefaultConfig()
-		cfg.Versions.KubeVirt = "v1.9.0"
-		cfg.Versions.CDI = "v1.65.0"
+		cfg.Versions.KubeVirt = "1.8.2"
+		cfg.Versions.CDI = "1.65.0"
+		cfg.Versions.Multus = "4.3.204"
 		versions := VersionCache{ClusterVersions: map[string]string{
-			"versions.kubevirt": "v1.9.1",
-			"versions.cdi":      "v1.65.0",
+			"versions.kubevirt": "1.9.1",
+			"versions.cdi":      "1.65.0",
+			"versions.multus":   "v4.3.118",
 		}}
 		changed := ReconcileClusterVersions(&cfg, versions)
-		if len(changed) != 1 || changed[0] != "versions.kubevirt" {
-			t.Fatalf("ReconcileClusterVersions changed %v, want only versions.kubevirt", changed)
+		if !reflect.DeepEqual(changed, []string{"versions.multus", "versions.kubevirt"}) {
+			t.Fatalf("ReconcileClusterVersions changed %v, want [versions.multus versions.kubevirt]", changed)
 		}
-		if cfg.Versions.KubeVirt != "v1.9.1" {
-			t.Errorf("cfg.Versions.KubeVirt = %q, want the cluster's %q", cfg.Versions.KubeVirt, "v1.9.1")
-		}
-		if cfg.Versions.CDI != "v1.65.0" {
-			t.Errorf("cfg.Versions.CDI = %q, want it untouched", cfg.Versions.CDI)
+		if cfg.Versions.KubeVirt != "1.9.1" || cfg.Versions.Multus != "v4.3.118" || cfg.Versions.CDI != "1.65.0" {
+			t.Errorf("versions = %q %q %q, want the live 1.9.1 v4.3.118 1.65.0", cfg.Versions.KubeVirt, cfg.Versions.Multus, cfg.Versions.CDI)
 		}
 	})
 
-	t.Run("never lowers a version the operator just picked", func(t *testing.T) {
+	t.Run("aileron never lowers a version the operator picked", func(t *testing.T) {
 		cfg := DefaultConfig()
-		cfg.Versions.KubeVirt = "v1.10.0"
-		versions := VersionCache{ClusterVersions: map[string]string{"versions.kubevirt": "v1.9.1"}}
+		cfg.Versions.Aileron = "v0.0.70"
+		versions := VersionCache{ClusterVersions: map[string]string{"versions.aileron": "v0.0.63"}}
 		if changed := ReconcileClusterVersions(&cfg, versions); len(changed) != 0 {
-			t.Errorf("ReconcileClusterVersions changed %v, want nothing - the pick is newer than the cluster", changed)
-		}
-		if cfg.Versions.KubeVirt != "v1.10.0" {
-			t.Errorf("cfg.Versions.KubeVirt = %q, want the operator's pick %q to survive", cfg.Versions.KubeVirt, "v1.10.0")
+			t.Errorf("ReconcileClusterVersions changed %v, want nothing", changed)
 		}
 	})
 
@@ -376,6 +382,48 @@ func TestReconcileClusterVersionsIsUpwardOnly(t *testing.T) {
 			t.Error("ReconcileClusterVersions mutated cfg with no cluster information")
 		}
 	})
+}
+
+// TestComponentPickersOfferOnlyNewerListedVersions: with a live HelmChart,
+// the picker offers the newer catalog versions and the live one, never an
+// older one and never a "+v" packaging.
+func TestComponentPickersOfferOnlyNewerListedVersions(t *testing.T) {
+	cases := []struct {
+		key, live string
+		want      []string
+	}{
+		{"versions.kubevirt", "1.9.1", []string{"1.9.1+fix.1", "1.9.1"}},
+		{"versions.kubevirt", "1.9.1+fix.1", []string{"1.9.1+fix.1"}},
+		{"versions.cdi", "1.64.0", []string{"1.65.0", "1.64.0"}},
+		{"versions.kubeovn", "v1.15.32", []string{"v1.15.35", "v1.15.32"}},
+		{"versions.multus", "v4.3.017", []string{"4.3.204", "v4.3.118", "v4.3.017"}},
+		// The "+v" packaging of the target release moves to the plain chart.
+		{"versions.multus", "4.3.204+v1.3436", []string{"4.3.204", "4.3.204+v1.3436"}},
+	}
+	for _, c := range cases {
+		f := fieldByKey(t, c.key)
+		cfg := DefaultConfig()
+		got := f.Options(&cfg, VersionCache{ClusterVersions: map[string]string{c.key: c.live}})
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s live %s: options = %v, want %v", c.key, c.live, got, c.want)
+		}
+	}
+}
+
+// TestKubeVirtCDILockWhileAwaitingAdoption: a kubectl-applied KubeVirt or
+// CDI has no HelmChart, and the menu does not upgrade it.
+func TestKubeVirtCDILockWhileAwaitingAdoption(t *testing.T) {
+	for _, key := range []string{"versions.kubevirt", "versions.cdi"} {
+		f := fieldByKey(t, key)
+		cfg := DefaultConfig()
+		locked, reason := f.Locked(&cfg, VersionCache{AwaitingAdoption: map[string]bool{key: true}})
+		if !locked || reason != "waiting for stabilizer adoption" {
+			t.Errorf("%s: Locked = %v %q, want true \"waiting for stabilizer adoption\"", key, locked, reason)
+		}
+		if locked, _ := f.Locked(&cfg, VersionCache{}); locked {
+			t.Errorf("%s: locked with no adoption pending", key)
+		}
+	}
 }
 
 // TestClusterBaselineNeverPersisted: ClusterBaseline is a snapshot for one

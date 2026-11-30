@@ -2,7 +2,11 @@
 
 package status
 
-import "testing"
+import (
+	"testing"
+
+	"ruddervirt-setup/internal/exec/exectest"
+)
 
 // TestNormalizeVersionTag: the HelmChart components store their tag in two
 // shapes. kube-ovn and multus get the configured value with no change
@@ -45,5 +49,38 @@ func TestFetchClusterComponentVersionsIsUnreachableWithoutK3s(t *testing.T) {
 	}
 	if got != (ClusterComponentVersions{}) {
 		t.Errorf("FetchClusterComponentVersions() = %+v, want the zero value", got)
+	}
+}
+
+// TestFetchClusterComponentVersionsReadsLiveHelmCharts: the component
+// versions are the live HelmChart spec.version, as it is. A KubeVirt with no
+// HelmChart but a running operator is a kubectl-applied install that waits
+// for stabilizer adoption.
+func TestFetchClusterComponentVersionsReadsLiveHelmCharts(t *testing.T) {
+	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+		switch {
+		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "kube-ovn"):
+			return exectest.Outcome{Out: []byte("v1.15.32")}
+		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "multus"):
+			return exectest.Outcome{Out: []byte("4.3.204+v1.3436\n")}
+		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "kubevirt"):
+			return exectest.Outcome{Err: exectest.ErrFake}
+		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "cdi"):
+			return exectest.Outcome{Out: []byte("1.65.0")}
+		case exectest.CmdContains(name, args, "get", "kubevirt", "kubevirt"):
+			return exectest.Outcome{Out: []byte("v1.9.1")}
+		case exectest.CmdContains(name, args, "get", "helmchart.helm.cattle.io", "aileron"):
+			return exectest.Outcome{Out: []byte("0.0.63")}
+		}
+		return exectest.Outcome{}
+	}}
+	var got ClusterComponentVersions
+	exectest.WithFakeRunner(r, func() { got = FetchClusterComponentVersions("/usr/local/bin/kubectl") })
+	want := ClusterComponentVersions{
+		Reachable: true, KubeOVN: "v1.15.32", Multus: "4.3.204+v1.3436", KubeVirt: "v1.9.1", CDI: "1.65.0", Aileron: "v0.0.63",
+		KubeVirtAwaitingAdoption: true,
+	}
+	if got != want {
+		t.Errorf("FetchClusterComponentVersions() = %+v, want %+v", got, want)
 	}
 }

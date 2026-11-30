@@ -9,8 +9,8 @@
 #
 # Inline content (server.bu `inline:`, `local:` files, and `trees:`) is
 # written with no change. Remote content (`source: https://...`, for example
-# the k3s binary or the kubevirt manifests) is skipped by default, because it
-# is large and needs the network. Set FETCH_REMOTE=1 to download it too.
+# the k3s binary) is skipped by default, because it is large and needs the
+# network. Set FETCH_REMOTE=1 to download it too.
 #
 # Local overrides: some files come from a remote `source:` that works only in
 # the real boot flow (for example /usr/local/bin/ruddervirt-setup, which

@@ -1,13 +1,25 @@
+# Chart versions of the components that stabilizer also upgrades. This file
+# must list exactly the versions in the stabilizer catalog
+# (internal/components/stabilizer-components.json). A test fails when they
+# differ. The pickers of the Update screen read the catalog.
 kubevirt:
-  - v1.8.2
-  - v1.9.1
+  - 1.8.2
+  - 1.9.1
+  - 1.9.1+fix.1
 cdi:
-  - v1.64.0
-  - v1.65.0
+  - 1.64.0
+  - 1.65.0
+kubeovn_crds:
+  - 1.15.19
+  - 1.15.24
+  - 1.15.32
+  - 1.15.35
 kubeovn:
   - v1.15.19
   - v1.15.24
   - v1.15.32
+  - v1.15.35
 multus:
   - v4.3.017
   - v4.3.118
+  - 4.3.204

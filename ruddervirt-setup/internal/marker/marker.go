@@ -2,9 +2,8 @@
 
 // Package marker reads and writes marker files. A marker file records a
 // value that a step applied. If the file holds the same value, the step is
-// already done. internal/storage and internal/kubevirt keep marker files
-// under /var/lib/ruddervirt so that they do not do a one-time host change
-// again. This package is not in internal/versions, because the value is not
+// already done. internal/storage keeps a marker file under
+// /var/lib/ruddervirt so that it does not do a one-time host change again. This package is not in internal/versions, because the value is not
 // always a version. The storage marker holds an engine name.
 package marker
 

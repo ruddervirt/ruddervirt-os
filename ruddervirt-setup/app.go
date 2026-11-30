@@ -50,6 +50,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clusterComponentVersionsMsg:
 		m.cachedClusterVersions = msg.versions
+		m.cachedAwaitingAdoption = msg.awaitingAdoption
 		// Raise the configuration of this node to the versions that the
 		// cluster runs. config.ReconcileClusterVersions only raises values.
 		// Thus it can repair a node whose configuration is older than an

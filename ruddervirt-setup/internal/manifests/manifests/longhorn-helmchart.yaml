@@ -1,5 +1,6 @@
 # Longhorn (replicated block storage). It is an alternative to Rook-Ceph. See
-# manifests/rook-ceph and manifests/openebs for the other engines.
+# manifests/rook-ceph-*-helmchart.yaml and manifests/openebs-helmchart.yaml
+# for the other engines.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -11,6 +12,9 @@ spec:
   targetNamespace: longhorn-system
   createNamespace: true
   version: v1.12.0
+  # The comments inside valuesContent say "overlay" for spec.set at the end
+  # of this file. Do not edit them: they are part of the spec, and a change
+  # starts a Helm upgrade.
   valuesContent: |-
     persistence:
       defaultClass: true
@@ -41,3 +45,11 @@ spec:
       provisionerReplicaCount: 2
       resizerReplicaCount: 2
       snapshotterReplicaCount: 2
+  # Cluster-specific values. spec.set has priority over valuesContent.
+  set:
+    # Single node: only 1 replica of each volume and CSI sidecar is possible.
+    persistence.defaultClassReplicaCount: 1
+    csi.attacherReplicaCount: 1
+    csi.provisionerReplicaCount: 1
+    csi.resizerReplicaCount: 1
+    csi.snapshotterReplicaCount: 1

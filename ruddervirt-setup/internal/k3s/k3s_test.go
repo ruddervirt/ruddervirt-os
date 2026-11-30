@@ -155,12 +155,17 @@ func TestApplyStorageEngine(t *testing.T) {
 	})
 }
 
+var rookCephTestPaths = []string{
+	"/etc/ruddervirt/manifests/rook-ceph-operator-helmchart.yaml",
+	"/etc/ruddervirt/manifests/rook-ceph-cluster-helmchart.yaml",
+}
+
 func TestApplyRookCeph(t *testing.T) {
 	t.Run("success path applies, waits for the CRD, then waits for Ready", func(t *testing.T) {
 		r := &exectest.FakeRunner{}
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		exectest.WithFakeRunner(r, func() { err = applyRookCeph(ch, testWrap, "/usr/local/bin/kubectl") })
+		exectest.WithFakeRunner(r, func() { err = applyRookCeph(ch, testWrap, "/usr/local/bin/kubectl", rookCephTestPaths) })
 		if err != nil {
 			t.Fatalf("applyRookCeph() err = %v, want nil", err)
 		}
@@ -168,14 +173,14 @@ func TestApplyRookCeph(t *testing.T) {
 
 	t.Run("apply failure short-circuits before any wait", func(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
-			if exectest.CmdContains(name, args, "apply", "-k") {
+			if exectest.CmdContains(name, args, "apply", "-f") {
 				return exectest.Outcome{Err: exectest.ErrFake}
 			}
 			return exectest.Outcome{}
 		}}
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		exectest.WithFakeRunner(r, func() { err = applyRookCeph(ch, testWrap, "/usr/local/bin/kubectl") })
+		exectest.WithFakeRunner(r, func() { err = applyRookCeph(ch, testWrap, "/usr/local/bin/kubectl", rookCephTestPaths) })
 		if err == nil {
 			t.Fatal("applyRookCeph() err = nil, want an error")
 		}
@@ -193,7 +198,7 @@ func TestApplyGenericStorageEngine(t *testing.T) {
 		ch := make(chan exec.StepMsg, 100)
 		var err error
 		exectest.WithFakeRunner(r, func() {
-			err = applyGenericStorageEngine(ch, testWrap, "/usr/local/bin/kubectl", "openebs", "openebs", "local.csi.openebs.io")
+			err = applyGenericStorageEngine(ch, testWrap, "/usr/local/bin/kubectl", "openebs", []string{"/etc/ruddervirt/manifests/openebs-helmchart.yaml"}, "openebs", "local.csi.openebs.io")
 		})
 		if err != nil {
 			t.Fatalf("applyGenericStorageEngine() err = %v, want nil", err)
@@ -202,7 +207,7 @@ func TestApplyGenericStorageEngine(t *testing.T) {
 
 	t.Run("apply failure short-circuits before CSI-driver polling", func(t *testing.T) {
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
-			if exectest.CmdContains(name, args, "apply", "-k") {
+			if exectest.CmdContains(name, args, "apply", "-f") {
 				return exectest.Outcome{Err: exectest.ErrFake}
 			}
 			return exectest.Outcome{}
@@ -210,7 +215,7 @@ func TestApplyGenericStorageEngine(t *testing.T) {
 		ch := make(chan exec.StepMsg, 100)
 		var err error
 		exectest.WithFakeRunner(r, func() {
-			err = applyGenericStorageEngine(ch, testWrap, "/usr/local/bin/kubectl", "longhorn", "longhorn-system", "driver.longhorn.io")
+			err = applyGenericStorageEngine(ch, testWrap, "/usr/local/bin/kubectl", "longhorn", []string{"/etc/ruddervirt/manifests/longhorn-helmchart.yaml"}, "longhorn-system", "driver.longhorn.io")
 		})
 		if err == nil {
 			t.Fatal("applyGenericStorageEngine() err = nil, want an error")
@@ -267,114 +272,84 @@ func TestWaitForKubeOvnHealthy(t *testing.T) {
 	})
 }
 
-func TestApplyKubeVirtCDIStep(t *testing.T) {
-	t.Run("no markers present applies both components in order and marks both applied", func(t *testing.T) {
-		r := &exectest.FakeRunner{}
-		ch := make(chan exec.StepMsg, 100)
-		var written []string
-		write := func(path string, data []byte) error {
-			written = append(written, path+"="+string(data))
-			return nil
-		}
-		var changed bool
-		var err error
-		exectest.WithFakeRunner(r, func() {
-			changed, err = applyKubeVirtCDIStep(ch, testWrap, write, "/usr/local/bin/kubectl", "v1.2.0", "v1.60.0")
-		})
-		if err != nil {
-			t.Fatalf("applyKubeVirtCDIStep() err = %v, want nil", err)
-		}
-		if !changed {
-			t.Error("applyKubeVirtCDIStep() kubevirtCRChanged = false, want true when the KubeVirt CR was applied")
-		}
-
-		wantOrder := [][]string{
-			{"apply", "-f", "kubevirt-operator.yaml"},
-			{"wait", "crd/kubevirts.kubevirt.io"},
-			{"apply", "-f", "kubevirt-cr.yaml"},
-			{"apply", "-f", "cdi-operator.yaml"},
-			{"wait", "crd/cdis.cdi.kubevirt.io"},
-			{"apply", "-f", "cdi-cr.yaml"},
-		}
-		if len(r.Calls) < len(wantOrder) {
-			t.Fatalf("len(r.Calls) = %d, want at least %d; calls = %v", len(r.Calls), len(wantOrder), r.Calls)
-		}
-		for i, want := range wantOrder {
-			if !exectest.CmdContains("", strings.Fields(r.Calls[i]), want...) {
-				t.Errorf("r.Calls[%d] = %q, want it to contain %v", i, r.Calls[i], want)
+// recordApplies returns a fake runner that records the content of each
+// temporary file that kubectl apply -f received, in call order.
+// RenderAndApply removes the file after the apply, so the fake reads it
+// while it handles the call. If fail returns true for a content, that apply
+// fails.
+func recordApplies(fail func(content string) bool) (*exectest.FakeRunner, *[]string) {
+	var applied []string
+	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+		if exectest.CmdContains(name, args, "apply", "-f") {
+			data, err := os.ReadFile(args[len(args)-1])
+			if err == nil {
+				applied = append(applied, string(data))
+				if fail != nil && fail(string(data)) {
+					return exectest.Outcome{Err: exectest.ErrFake}
+				}
 			}
 		}
-
-		if len(written) != 2 || !strings.Contains(written[0], "v1.2.0") || !strings.Contains(written[1], "v1.60.0") {
-			t.Errorf("write calls = %v, want a KubeVirt v1.2.0 marker then a CDI v1.60.0 marker", written)
-		}
-	})
-
-	t.Run("KubeVirt apply failure short-circuits before CDI is touched", func(t *testing.T) {
-		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
-			if exectest.CmdContains(name, args, "apply", "-f", "kubevirt-operator.yaml") {
-				return exectest.Outcome{Err: exectest.ErrFake}
-			}
-			return exectest.Outcome{}
-		}}
-		ch := make(chan exec.StepMsg, 100)
-		var writeCalled bool
-		write := func(path string, data []byte) error { writeCalled = true; return nil }
-		var changed bool
-		var err error
-		exectest.WithFakeRunner(r, func() {
-			changed, err = applyKubeVirtCDIStep(ch, testWrap, write, "/usr/local/bin/kubectl", "v1.2.0", "v1.60.0")
-		})
-		if err == nil {
-			t.Fatal("applyKubeVirtCDIStep() err = nil, want an error")
-		}
-		if changed {
-			t.Error("applyKubeVirtCDIStep() kubevirtCRChanged = true, want false when the KubeVirt apply itself failed")
-		}
-		if writeCalled {
-			t.Error("expected no marker write after the KubeVirt apply failed")
-		}
-		for _, c := range r.Calls {
-			if exectest.CmdContains("", strings.Fields(c), "cdi-operator.yaml") {
-				t.Errorf("expected no CDI apply after KubeVirt's failed, but saw call %q", c)
-			}
-		}
-	})
+		return exectest.Outcome{}
+	}}
+	return r, &applied
 }
 
-func TestRestartAileronIfNeeded(t *testing.T) {
-	tests := []struct {
-		name                                    string
-		kubevirtCRChanged, aileronExistedBefore bool
-		wantRestart                             bool
+func TestApplyRuddervirtStorage(t *testing.T) {
+	noWrite := func(string, []byte) error { return nil }
+
+	for _, tc := range []struct {
+		profiles             bool
+		release              string
+		wantClasses, wantPro string
 	}{
-		{"CR unchanged, aileron already running", false, true, false},
-		{"CR changed, aileron never existed (fresh install)", true, false, false},
-		{"CR unchanged, aileron never existed", false, false, false},
-		{"CR changed, aileron already running", true, true, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := &exectest.FakeRunner{}
+		{false, "ruddervirt-storage", "classes: true", "profiles: false"},
+		{true, "ruddervirt-storage-profiles", "classes: false", "profiles: true"},
+	} {
+		t.Run(tc.release, func(t *testing.T) {
+			r, applied := recordApplies(nil)
 			ch := make(chan exec.StepMsg, 100)
 			var err error
 			exectest.WithFakeRunner(r, func() {
-				err = restartAileronIfNeeded(ch, testWrap, "/usr/local/bin/kubectl", tt.kubevirtCRChanged, tt.aileronExistedBefore)
+				err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", tc.profiles)
 			})
 			if err != nil {
-				t.Fatalf("restartAileronIfNeeded() err = %v, want nil", err)
+				t.Fatalf("applyRuddervirtStorage() err = %v, want nil", err)
 			}
-			restarted := false
-			for _, c := range r.Calls {
-				if exectest.CmdContains("", strings.Fields(c), "rollout", "restart", "deployment/aileron") {
-					restarted = true
+			if len(*applied) != 1 {
+				t.Fatalf("applied %d manifests, want 1", len(*applied))
+			}
+			got := (*applied)[0]
+			for _, want := range []string{"name: " + tc.release, `engine: "openebs"`, tc.wantClasses, tc.wantPro, "chartContent: H4sI"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("HelmChart does not contain %q:\n%s", want, got)
 				}
 			}
-			if restarted != tt.wantRestart {
-				t.Errorf("restarted = %v, want %v; calls = %v", restarted, tt.wantRestart, r.Calls)
+			if strings.Contains(got, "__") {
+				t.Errorf("HelmChart has a placeholder left:\n%s", got)
+			}
+			found := false
+			for _, c := range r.Calls {
+				if exectest.CmdContains("", strings.Fields(c), "wait", "job/helm-install-"+tc.release) {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("no wait for job/helm-install-%s; calls = %v", tc.release, r.Calls)
 			}
 		})
 	}
+
+	t.Run("unknown engine applies nothing", func(t *testing.T) {
+		r, applied := recordApplies(nil)
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		exectest.WithFakeRunner(r, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "made-up", false)
+		})
+		if err == nil || len(*applied) != 0 {
+			t.Errorf("err = %v, applied = %d; want an error and no apply", err, len(*applied))
+		}
+	})
 }
 
 // fakeFiles makes a fake readFile over a set of files in memory.

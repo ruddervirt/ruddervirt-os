@@ -187,9 +187,8 @@ type model struct {
 	// fetchK3sVersions and fetchAileronVersions found, for the version
 	// fields of the Update screen. Init fills them one time with
 	// fetchK3sVersionsCmd and fetchAileronVersionsCmd. kube-ovn and Multus
-	// need nothing like this, because their options come from the allowlist
-	// that maintainers edit by hand (supported-versions.yaml,
-	// versions.SupportedVersionsAtLeast), and are not downloaded.
+	// need nothing like this, because their options come from the stabilizer
+	// catalog (internal/components), and are not downloaded.
 	cachedK3sVersions     []string
 	cachedAileronVersions []string
 
@@ -236,6 +235,9 @@ type model struct {
 	// change only when a node applies an upgrade, and the apply path probes
 	// the cluster itself and does not trust this cache.
 	cachedClusterVersions map[string]string
+	// cachedAwaitingAdoption is config.VersionCache.AwaitingAdoption, from
+	// the same probe as cachedClusterVersions.
+	cachedAwaitingAdoption map[string]bool
 
 	// stabilizerAdopt is the sub-model of the "Adopt to ruddervirt.com"
 	// wizard (screenStabilizerAileronCheck to screenStabilizerAdopt). It
@@ -389,6 +391,7 @@ func (m model) versionCache() config.VersionCache {
 		StabilizerDetected: m.cachedStabilizerDetected,
 		ClusterJoinTarget:  m.cachedClusterJoinTarget,
 		ClusterVersions:    m.cachedClusterVersions,
+		AwaitingAdoption:   m.cachedAwaitingAdoption,
 	}
 }
 
