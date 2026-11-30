@@ -59,11 +59,20 @@ func launch(step installsteps.Step, cfg config.Config, stop chan struct{}) (chan
 // readFromCh reads the next message from ch. After stop is closed, it
 // returns nil, which bubbletea ignores. Thus the late messages of an
 // abandoned step are dropped and do not go to a later pipeline.
+//
+// When ch has a message and stop is closed at the same time, select picks
+// one at random. Thus stop is checked again after a receive, and a message
+// that arrives after the abandon is dropped.
 func readFromCh(ch chan installsteps.StepMsg, stop chan struct{}) tea.Cmd {
 	return func() tea.Msg {
 		select {
 		case msg := <-ch:
-			return msg
+			select {
+			case <-stop:
+				return nil
+			default:
+				return msg
+			}
 		case <-stop:
 			return nil
 		}
