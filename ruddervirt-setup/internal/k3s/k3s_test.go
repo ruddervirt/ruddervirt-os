@@ -319,13 +319,22 @@ func TestApplyRuddervirtStorage(t *testing.T) {
 				t.Fatalf("applied %d manifests, want 1", len(f.applied))
 			}
 			got := f.applied[0]
-			for _, want := range []string{"name: " + tc.release, `engine: "openebs"`, tc.wantClasses, tc.wantPro, "chartContent: H4sI"} {
+			for _, want := range []string{"name: " + tc.release, `engine: "openebs"`, tc.wantClasses, tc.wantPro, "chartContent: H4sI", "forceConflicts: true"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("HelmChart does not contain %q:\n%s", want, got)
 				}
 			}
 			if strings.Contains(got, "__") {
 				t.Errorf("HelmChart has a placeholder left:\n%s", got)
+			}
+			found := false
+			for _, c := range r.Calls {
+				if strings.Contains(c, "-n kube-system delete secret -l owner=helm,name="+tc.release+",status=failed --ignore-not-found") {
+					found = true
+				}
+			}
+			if !found {
+				t.Errorf("no delete of the failed release records of %s; calls = %v", tc.release, r.Calls)
 			}
 			// A new HelmChart waits for its new install Job.
 			if out := drain(ch); !strings.Contains(out, "Waiting for a new helm-install-"+tc.release+" job to complete") {
@@ -374,6 +383,50 @@ func TestApplyRuddervirtStorage(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("no wait on job/helm-install-ruddervirt-storage; calls = %v", r.Calls)
+		}
+	})
+
+	t.Run("a failed release under abort is cleared and installed again", func(t *testing.T) {
+		f := newFakeCluster()
+		f.stuckJobs = []string{"helm-install-ruddervirt-storage-profiles"}
+		f.failedReleases = map[string]bool{"ruddervirt-storage-profiles": true}
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", true)
+		})
+		out := drain(ch)
+		if err != nil || len(f.applied) != 1 || len(f.failedReleases) != 0 {
+			t.Errorf("err = %v, applied %d, failed = %v; want the release cleared and applied", err, len(f.applied), f.failedReleases)
+		}
+		if !strings.Contains(out, "Removed the failed release records of ruddervirt-storage-profiles") {
+			t.Errorf("no message about the cleared release:\n%s", out)
+		}
+	})
+
+	t.Run("a k3s without spec.forceConflicts gives a warning", func(t *testing.T) {
+		f := newFakeCluster()
+		f.noForce = true
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", true)
+		})
+		if out := drain(ch); err != nil || !strings.Contains(out, "WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts") {
+			t.Errorf("err = %v; want a warning:\n%s", err, out)
+		}
+	})
+
+	t.Run("a stuck job with no failed release fails at once with the recovery", func(t *testing.T) {
+		f := newFakeCluster()
+		f.stuckJobs = []string{"helm-install-ruddervirt-storage-profiles"}
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			err = applyRuddervirtStorage(ch, testWrap, noWrite, "/usr/local/bin/kubectl", "openebs", true)
+		})
+		if err == nil || !strings.Contains(err.Error(), "waits for operator intervention") || len(f.applied) != 0 {
+			t.Errorf("err = %v, applied %d; want the failed-release error and no apply", err, len(f.applied))
 		}
 	})
 

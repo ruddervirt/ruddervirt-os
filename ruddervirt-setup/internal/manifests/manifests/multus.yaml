@@ -6,7 +6,7 @@
 # ApplyMultus (internal/multus/multus.go) puts in a chart version from the
 # stabilizer catalog (internal/components/stabilizer-components.json), for
 # example "4.3.204". When the HelmChart exists, ruddervirt-setup sends a
-# merge patch of spec.version only, and never applies this file over it.
+# patch of spec.version only, and never applies this file over it.
 #
 # Use the plain rke2-multus line ("4.3.204"). It ships no CRD, so
 # multus-crd-helmchart.yaml installs the NetworkAttachmentDefinition CRD

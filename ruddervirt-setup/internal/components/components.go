@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-// Package components holds the catalog of the five cluster components that
+// Package components holds the catalog of the six cluster components that
 // both ruddervirt-setup and stabilizer change: kubevirt, cdi, kube-ovn-crds,
-// kube-ovn, and multus. Each one is a k3s HelmChart resource in kube-system.
+// kube-ovn, multus-crd, and multus. Each one is a k3s HelmChart resource in
+// kube-system.
 //
 // The two writers meet at that HelmChart resource, like the stabilizer
 // settings. The live resource is the truth, and the last write wins. See the
@@ -11,9 +12,14 @@
 // these rules:
 //
 //   - The allowed versions come from this catalog, not from code.
-//   - A HelmChart that exists gets a merge patch of spec.version only, after
-//     the guards in PlanVersionPatch. ruddervirt-setup never applies the full
-//     manifest over it, and never rewrites its valuesContent.
+//   - A HelmChart that exists gets a patch of spec.version only, after the
+//     guards in PlanVersionPatch. The patch first tests that spec.version is
+//     still the version that the guards read, so a change by stabilizer in
+//     between makes the API server refuse it. ruddervirt-setup never applies
+//     the full manifest over it, and never rewrites its valuesContent.
+//   - A missing HelmChart is created with kubectl create, never with apply.
+//     If stabilizer created it in between, the create fails, and the
+//     existing object wins.
 //   - The configured version of a component is the live spec.version.
 //
 // stabilizer-components.json is a copy of the "components" block of
@@ -23,6 +29,8 @@
 // it. Update the copy each time that the pinned stabilizer version changes,
 // and update internal/versions/supported-versions.yaml and
 // default-versions.yaml to match. A test fails when they do not agree.
+// stabilizer-components.version names the stabilizer release that the copy
+// came from. A test fails when the pinned stabilizer is older than it.
 package components
 
 import (
@@ -31,10 +39,18 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 //go:embed stabilizer-components.json
 var catalogJSON []byte
+
+//go:embed stabilizer-components.version
+var catalogSourceVersion string
+
+// CatalogSource returns the stabilizer release that
+// stabilizer-components.json was copied from, for example "v0.0.74".
+func CatalogSource() string { return strings.TrimSpace(catalogSourceVersion) }
 
 // Keys of the components in the catalog.
 const (
@@ -42,6 +58,7 @@ const (
 	CDI         = "cdi"
 	KubeOVNCRDs = "kube-ovn-crds"
 	KubeOVN     = "kube-ovn"
+	MultusCRD   = "multus-crd"
 	Multus      = "multus"
 )
 
@@ -229,6 +246,23 @@ func MustGet(key string) Component {
 
 // JobName is the helm-controller install Job of the component.
 func (c Component) JobName() string { return "helm-install-" + c.HelmChart }
+
+// TargetNamespace is the namespace of the helm release of the component,
+// which holds its release Secrets. The catalog names it only for a
+// component that stabilizer adopts. kube-ovn and multus install into the
+// HelmChart namespace.
+func (c Component) TargetNamespace() string {
+	if c.Adopt != nil && c.Adopt.TargetNamespace != "" {
+		return c.Adopt.TargetNamespace
+	}
+	return HelmChartNamespace()
+}
+
+// FailedReleaseError is the error for a component whose release failed
+// under failurePolicy abort (see InstallStuckAfter).
+func (c Component) FailedReleaseError() error {
+	return fmt.Errorf("%s", FailedReleaseMessage(c.HelmChart, c.TargetNamespace()))
+}
 
 // VersionStrings returns the listed versions, oldest first.
 func (c Component) VersionStrings() []string {

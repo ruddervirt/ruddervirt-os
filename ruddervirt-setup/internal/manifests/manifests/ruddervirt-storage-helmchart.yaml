@@ -15,6 +15,14 @@
 # takeOwnership: true -> Helm adopts the objects that an older ruddervirt-setup
 #                        applied with kubectl, and the StorageProfile that CDI
 #                        makes for each StorageClass.
+# forceConflicts: true -> helm-controller installs with server-side apply.
+#                        cdi-controller owns the label
+#                        app.kubernetes.io/managed-by on the StorageProfile
+#                        that it makes, and the takeover sets that label to
+#                        Helm. Without forcing, the install fails on that
+#                        conflict (colorado, 1 December 2026), and under
+#                        failurePolicy abort the release then waits for
+#                        operator intervention.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -24,6 +32,7 @@ spec:
   chartContent: __CHART_CONTENT__
   targetNamespace: kube-system
   takeOwnership: true
+  forceConflicts: true
   failurePolicy: abort
   valuesContent: |-
     engine: "__ENGINE__"

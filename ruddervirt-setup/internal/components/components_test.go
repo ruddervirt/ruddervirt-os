@@ -4,9 +4,11 @@ package components
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseVersion(t *testing.T) {
@@ -135,12 +137,18 @@ func TestPlanVersionPatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanVersionPatch() err = %v", err)
 	}
-	var got map[string]map[string]any
+	var got []map[string]string
 	if err := json.Unmarshal(patch, &got); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got, map[string]map[string]any{"spec": {"version": "1.9.1+fix.1"}}) {
-		t.Errorf("patch = %s, want spec.version only", patch)
+	// A test of the version that the guards read, then a replace of
+	// spec.version and nothing else.
+	want := []map[string]string{
+		{"op": "test", "path": "/spec/version", "value": "1.9.1"},
+		{"op": "replace", "path": "/spec/version", "value": "1.9.1+fix.1"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("patch = %s, want %v", patch, want)
 	}
 
 	kubeOvn := MustGet(KubeOVN)
@@ -200,5 +208,59 @@ func TestCatalogRules(t *testing.T) {
 	}
 	if MustGet(KubeOVN).CRDsFrom != KubeOVNCRDs {
 		t.Error("kube-ovn must take its CRDs from kube-ovn-crds")
+	}
+}
+
+// TestListInstallJobs: an active install job with no ready pod for
+// InstallStuckAfter is stuck, like in stabilizer. A job that misses the
+// ready count or the start time still counts as running, so it blocks.
+func TestListInstallJobs(t *testing.T) {
+	fixed := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	saved := now
+	now = func() time.Time { return fixed }
+	defer func() { now = saved }()
+	ago := func(d time.Duration) string { return fixed.Add(-d).Format(time.RFC3339) }
+	items := []map[string]any{
+		{"metadata": map[string]any{"name": "helm-install-cdi"}, "status": map[string]any{"active": 1, "ready": 1, "startTime": ago(time.Hour)}},
+		{"metadata": map[string]any{"name": "helm-install-storage"}, "status": map[string]any{"active": 1, "ready": 0, "startTime": ago(18 * time.Hour)}},
+		{"metadata": map[string]any{"name": "helm-install-young"}, "status": map[string]any{"active": 1, "ready": 0, "startTime": ago(5 * time.Minute)}},
+		{"metadata": map[string]any{"name": "helm-install-noready"}, "status": map[string]any{"active": 1, "startTime": ago(time.Hour)}},
+		{"metadata": map[string]any{"name": "helm-install-nostart"}, "status": map[string]any{"active": 1, "ready": 0}},
+		{"metadata": map[string]any{"name": "helm-install-done"}, "status": map[string]any{"active": 0, "ready": 0, "startTime": ago(time.Hour)}},
+		{"metadata": map[string]any{"name": "other-job"}, "status": map[string]any{"active": 1, "ready": 0, "startTime": ago(time.Hour)}},
+	}
+	out, _ := json.Marshal(map[string]any{"items": items})
+	kubectl := func(args ...string) ([]byte, error) { return out, nil }
+
+	jobs, err := ListInstallJobs(kubectl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRunning := []string{"helm-install-cdi", "helm-install-young", "helm-install-noready", "helm-install-nostart"}
+	if !reflect.DeepEqual(jobs.Running, wantRunning) || !reflect.DeepEqual(jobs.Stuck, []string{"helm-install-storage"}) {
+		t.Errorf("ListInstallJobs() = %+v, want running %v and stuck [helm-install-storage]", jobs, wantRunning)
+	}
+	if active, _ := ActiveInstallJobs(kubectl); !reflect.DeepEqual(active, wantRunning) {
+		t.Errorf("ActiveInstallJobs() = %v, want %v", active, wantRunning)
+	}
+	if !jobs.IsStuck(Component{HelmChart: "storage"}) || jobs.IsStuck(Component{HelmChart: "cdi"}) {
+		t.Error("IsStuck does not match the stuck list")
+	}
+
+	one, _ := json.Marshal(items[1])
+	if stuck, err := InstallJobStuck(func(args ...string) ([]byte, error) { return one, nil }, "helm-install-storage"); err != nil || !stuck {
+		t.Errorf("InstallJobStuck() = %v, %v, want true", stuck, err)
+	}
+	missing := func(args ...string) ([]byte, error) { return []byte("NotFound"), errors.New("exit 1") }
+	if stuck, err := InstallJobStuck(missing, "helm-install-gone"); err != nil || stuck {
+		t.Errorf("InstallJobStuck(missing) = %v, %v, want false, nil", stuck, err)
+	}
+}
+
+func TestTargetNamespace(t *testing.T) {
+	for key, want := range map[string]string{KubeVirt: "kubevirt", CDI: "cdi", KubeOVN: "kube-system", Multus: "kube-system", MultusCRD: "kube-system"} {
+		if got := MustGet(key).TargetNamespace(); got != want {
+			t.Errorf("%s TargetNamespace() = %q, want %q", key, got, want)
+		}
 	}
 }

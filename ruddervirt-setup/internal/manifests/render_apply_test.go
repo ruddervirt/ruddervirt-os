@@ -124,6 +124,42 @@ func TestRenderSubstituteApplyKubectlFailure(t *testing.T) {
 	}
 }
 
+// TestRenderSubstituteCreate: the create verb runs kubectl create, and an
+// AlreadyExists answer becomes ErrAlreadyExists. Any other failure stays its
+// own error, and the apply verb never turns a failure into ErrAlreadyExists.
+func TestRenderSubstituteCreate(t *testing.T) {
+	const exists = `Error from server (AlreadyExists): error when creating "x.yaml": helmcharts.helm.cattle.io "kubevirt" already exists`
+	for _, tc := range []struct {
+		name, verb, out string
+		err             error
+		want            error
+	}{
+		{"created", "create", "helmchart.helm.cattle.io/kubevirt created", nil, nil},
+		{"already exists", "create", exists, exectest.ErrFake, ErrAlreadyExists},
+		{"other failure", "create", "Error from server (Forbidden)", exectest.ErrFake, exectest.ErrFake},
+		{"apply keeps its error", "apply", exists, exectest.ErrFake, exectest.ErrFake},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+				calls = append(calls, strings.Join(args, " "))
+				return exectest.Outcome{Out: []byte(tc.out), Err: tc.err}
+			}}
+			ch := make(chan exec.StepMsg, 100)
+			var err error
+			exectest.WithFakeRunner(r, func() {
+				err = renderSubstituteRun(ch, testWrap, "/usr/local/bin/kubectl", tc.verb, "kubevirt-test", []byte("spec:\n  version: __V__\n"), []Placeholder{{Token: "__V__", Value: "1.9.1"}})
+			})
+			if !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Errorf("err = %v, want %v", err, tc.want)
+			}
+			if len(calls) != 1 || !strings.Contains(calls[0], tc.verb+" -f ") {
+				t.Errorf("calls = %v, want one kubectl %s -f", calls, tc.verb)
+			}
+		})
+	}
+}
+
 // TestRenderAndApplyUnknownManifest makes sure that a missing embedded
 // manifest fails before kubectl runs. RenderAndApply calls WriteManifestFile
 // first, so it keeps the same guarantee.

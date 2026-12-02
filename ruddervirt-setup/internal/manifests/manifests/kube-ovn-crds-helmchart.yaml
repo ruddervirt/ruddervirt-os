@@ -9,7 +9,7 @@
 # kube-ovn-v2, and this chart takes them over at the same release. The code
 # puts in the catalog version (internal/components/stabilizer-components.json)
 # that matches the kube-ovn version, for example "1.15.35" for "v1.15.35".
-# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# When the HelmChart exists, ruddervirt-setup sends a patch of
 # spec.version only, before it patches kube-ovn.
 #
 # takeOwnership: true  -> Helm adopts the CRDs that the kube-ovn chart made.

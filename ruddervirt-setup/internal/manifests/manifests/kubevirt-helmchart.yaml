@@ -7,7 +7,7 @@
 # The code uses this file only to create the HelmChart on a fresh install.
 # It replaces __KUBEVIRT_VERSION__ with a chart version from the stabilizer
 # catalog (internal/components/stabilizer-components.json), for example
-# "1.9.1+fix.1". When the HelmChart exists, ruddervirt-setup sends a merge
+# "1.9.1+fix.1". When the HelmChart exists, ruddervirt-setup sends a
 # patch of spec.version only, and never applies this file over it.
 # Stabilizer changes the same field. The live spec.version is the truth.
 #

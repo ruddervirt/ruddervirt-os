@@ -56,7 +56,7 @@ func baseAppliedEnv() map[string]string {
 	return map[string]string{
 		"HELM_CHART_NAMESPACE":                    "kube-system",
 		"HELM_CHART_NAME":                         "stabilizer",
-		"SETTING_OLLAMA_ENABLED":                  "false",
+		"SETTING_COMPONENT_ADOPT_ENABLED":         "false",
 		"SETTING_AILERON_UI_ENABLED":              "true",
 		"SETTING_BUILD_MAX_CPU":                   "8",
 		"SETTING_BUILD_MAX_MEMORY":                "16Gi",
@@ -141,9 +141,9 @@ func TestLoadStabilizerSettingsState(t *testing.T) {
 
 	t.Run("aileron subchart disabled is detected when no aileron SETTING_* vars are present", func(t *testing.T) {
 		env := map[string]string{
-			"SETTING_OLLAMA_ENABLED":     "false",
-			"SETTING_AILERON_UI_ENABLED": "false", // always rendered even when aileron is off
-			"SETTING_WATCHDOG_ENABLED":   "true",
+			"SETTING_COMPONENT_ADOPT_ENABLED": "false",
+			"SETTING_AILERON_UI_ENABLED":      "false", // always rendered even when aileron is off
+			"SETTING_WATCHDOG_ENABLED":        "true",
 		}
 		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
 			switch {

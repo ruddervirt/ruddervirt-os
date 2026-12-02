@@ -14,6 +14,7 @@ package k3s
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -619,13 +620,14 @@ func parseMasterNodes(out []byte, selector string) (masterNodes, error) {
 }
 
 // applyKubeOvn puts values into the placeholders of manifests/kube-ovn.yaml
-// and applies the HelmChart object that results. It runs only on a fresh
-// install. __KUBE_OVN_VERSION__ is a listed version of the stabilizer
+// and creates the HelmChart object that results with kubectl create. It runs
+// only on a fresh install. If the HelmChart already exists, it returns
+// manifests.ErrAlreadyExists and changes nothing. __KUBE_OVN_VERSION__ is a listed version of the stabilizer
 // catalog (internal/components/stabilizer-components.json), which the
 // Update screen pickers also offer, like Multus, KubeVirt, and CDI. It is
 // not downloaded.
 func applyKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(string, []byte) error, kubectlBin, version, podCIDR, podGateway, svcCIDR string) error {
-	return manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn.yaml", "kube-ovn", []manifests.Placeholder{
+	return manifests.RenderAndCreate(ch, wrap, write, kubectlBin, "kube-ovn.yaml", "kube-ovn", []manifests.Placeholder{
 		{Token: "__KUBE_OVN_VERSION__", Value: version},
 		{Token: "__POD_CIDR__", Value: podCIDR},
 		{Token: "__POD_GATEWAY__", Value: podGateway},
@@ -784,7 +786,17 @@ func installKubeOvn(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, writ
 	}
 	ch <- wrap("Applying kube-ovn...")
 	if err := applyKubeOvn(ch, wrap, write, kubectlBin, target, podCIDR, podGateway, svcCIDR); err != nil {
-		return err
+		if !errors.Is(err, manifests.ErrAlreadyExists) {
+			return err
+		}
+		// Another node or writer created it after the read. Handle it as
+		// an existing HelmChart, and never write over it.
+		ch <- wrap("The kube-ovn HelmChart was created by someone else in the meantime. Using it.")
+		state, err := components.LoadHelmChart(componentKubectl, components.MustGet(components.KubeOVN))
+		if err != nil {
+			return err
+		}
+		return upgradeExistingKubeOvn(ch, wrap, write, kubectlBin, state, masters, kubeOvnVersion)
 	}
 	if err := waitForKubeOvnHealthy(ch, wrap, kubectlBin); err != nil {
 		return err
@@ -899,17 +911,20 @@ func syncKubeOvnMasterNodes(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 		return fmt.Errorf("the kube-ovn HelmChart has failurePolicy %q, not abort. ruddervirt-setup does not start a kube-ovn upgrade on it", state.FailurePolicy)
 	}
 	waitForNoActiveInstallJobs(ch, wrap)
-	active, err := components.ActiveInstallJobs(componentKubectl)
+	jobs, err := components.ListInstallJobs(componentKubectl)
 	if err != nil {
 		return err
 	}
-	if len(active) > 0 {
-		return fmt.Errorf("an install job is running (%s). Wait until it finishes, then apply again so this node joins ovn-central", strings.Join(active, ", "))
+	if len(jobs.Running) > 0 {
+		return fmt.Errorf("an install job is running (%s). Wait until it finishes, then apply again so this node joins ovn-central", strings.Join(jobs.Running, ", "))
+	}
+	kubeOvn := components.MustGet(components.KubeOVN)
+	if jobs.IsStuck(kubeOvn) {
+		return kubeOvn.FailedReleaseError()
 	}
 	if err := waitForKubeOvnHealthy(ch, wrap, kubectlBin); err != nil {
 		return err
 	}
-	kubeOvn := components.MustGet(components.KubeOVN)
 	if err := labelKubeOvnMasters(ch, wrap, kubectlBin, masters); err != nil {
 		return err
 	}
@@ -942,7 +957,7 @@ func createKubeOvnCRDs(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, w
 	}
 	_, err := ensureComponentVersion(ch, wrap, crds, target, func(version string) error {
 		ch <- wrap("Applying kube-ovn-crds...")
-		if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "kube-ovn-crds-helmchart.yaml", "kube-ovn-crds", []manifests.Placeholder{
+		if err := manifests.RenderAndCreate(ch, wrap, write, kubectlBin, "kube-ovn-crds-helmchart.yaml", "kube-ovn-crds", []manifests.Placeholder{
 			{Token: "__KUBE_OVN_CRDS_VERSION__", Value: version},
 		}); err != nil {
 			return err
@@ -1035,7 +1050,7 @@ func PrepareK3sStep(
 	// (manifests/multus-crd-helmchart.yaml). The CRD must be Established
 	// before multus and before applyAileronFn below, because the Aileron
 	// chart applies its own NetworkAttachmentDefinition ("egress-external").
-	if err := applyMultusCRD(ch, wrap, write, kubectlBin); err != nil {
+	if err := applyMultusCRD(ch, wrap, write, kubectlBin, multusVersion); err != nil {
 		return err
 	}
 
@@ -1119,7 +1134,7 @@ func applyKubeVirtCDIStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg
 		}
 		if _, err := ensureComponentVersion(ch, wrap, comp, version, func(target string) error {
 			ch <- wrap(fmt.Sprintf("Applying %s %s...", kc.DisplayName, target))
-			if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, kc.Manifest, kc.Name+"-helmchart", []manifests.Placeholder{
+			if err := manifests.RenderAndCreate(ch, wrap, write, kubectlBin, kc.Manifest, kc.Name+"-helmchart", []manifests.Placeholder{
 				{Token: kc.Token, Value: target},
 			}); err != nil {
 				return err
@@ -1154,34 +1169,38 @@ func applyMultusStep(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, wri
 // HelmChart installs.
 const multusCRDName = "network-attachment-definitions.k8s.cni.cncf.io"
 
-// multusCRDComponent describes the multus-crd HelmChart. It is not in the
-// stabilizer catalog, so it borrows the repo, versions, and target of multus:
-// rke2-charts publishes rke2-multus-crd with the same versions as
-// rke2-multus.
-func multusCRDComponent() components.Component {
-	c := components.MustGet(components.Multus)
-	c.Key = "multus-crd"
-	c.HelmChart = "multus-crd"
-	c.Chart = "rke2-multus-crd"
-	c.Adopt = nil
-	c.CRDsFrom = ""
-	return c
-}
-
-// applyMultusCRD makes the multus-crd HelmChart run the catalog target of
-// multus, and waits until the NetworkAttachmentDefinition CRD is
-// Established.
+// applyMultusCRD makes the multus-crd HelmChart run the release of
+// multusVersion (the catalog target when multus-crd lists no such release),
+// and waits until the NetworkAttachmentDefinition CRD is Established. It
+// uses the multus-crd entry of the stabilizer catalog.
 //
-//   - No HelmChart: create it from manifests/multus-crd-helmchart.yaml and
-//     wait for the release. The manifest sets forceConflicts, so a k3s with
-//     an older HelmChart CRD cannot take it. If the CRD already exists (an
-//     older ruddervirt-setup applied it with kubectl), the step keeps that
-//     CRD and shows a warning. If it does not exist, the step fails.
 //   - A HelmChart: patch spec.version only, and never downgrade
 //     (ensureComponentVersion).
-func applyMultusCRD(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin string) error {
-	c := multusCRDComponent()
-	if _, err := ensureComponentVersion(ch, wrap, c, c.Target, func(version string) error {
+//   - No HelmChart and no multus HelmChart (a fresh install): create it from
+//     manifests/multus-crd-helmchart.yaml at that release, and wait for the
+//     release. multus follows at the same release.
+//   - No HelmChart, but a multus HelmChart (an older box): follow the guards
+//     of the stabilizer adoption. Create it only when multus has
+//     failurePolicy abort and a plain version (no "+v" build suffix, because
+//     that packaging renders the CRD itself, and two releases then own it).
+//     Create it at the release that multus runs, so the adoption changes no
+//     CRD. Otherwise keep the existing CRD, with a warning: stabilizer claims
+//     multus first.
+//
+// The manifest sets forceConflicts, so a k3s with an older HelmChart CRD
+// cannot take it. If the CRD already exists, the step keeps that CRD and
+// shows a warning. If it does not exist, the step fails.
+func applyMultusCRD(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, write func(path string, data []byte) error, kubectlBin, multusVersion string) error {
+	c := components.MustGet(components.MultusCRD)
+	desired := c.Target
+	if v, ok := c.Canonical(multusVersion); ok {
+		desired = v
+	}
+	state, err := components.LoadHelmChart(componentKubectl, c)
+	if err != nil {
+		return err
+	}
+	create := func(version string) error {
 		if !helmChartCRDHasForceConflicts() {
 			if _, err := componentKubectl("get", "crd", multusCRDName); err != nil {
 				return fmt.Errorf("the HelmChart CRD of this k3s has no spec.forceConflicts, so the multus-crd HelmChart cannot be created, and the CRD %s does not exist. Upgrade k3s, then apply again", multusCRDName)
@@ -1190,14 +1209,31 @@ func applyMultusCRD(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, writ
 			return nil
 		}
 		ch <- wrap("Applying multus-crd " + version + "...")
-		if err := manifests.RenderAndApply(ch, wrap, write, kubectlBin, "multus-crd-helmchart.yaml", "multus-crd", []manifests.Placeholder{
+		if err := manifests.RenderAndCreate(ch, wrap, write, kubectlBin, "multus-crd-helmchart.yaml", "multus-crd", []manifests.Placeholder{
 			{Token: "__MULTUS_CRD_VERSION__", Value: version},
 		}); err != nil {
 			return err
 		}
 		return waitForRelease(ch, wrap, c, version)
-	}); err != nil {
-		return err
+	}
+	if !state.Exists {
+		multusState, err := components.LoadHelmChart(componentKubectl, components.MustGet(components.Multus))
+		if err != nil {
+			return err
+		}
+		if multusState.Exists {
+			var skip string
+			desired, skip = multusCRDAdoptionVersion(c, multusState)
+			if skip != "" {
+				ch <- wrap("WARNING: the multus-crd HelmChart was not created: " + skip + ". The existing multus CRD stays.")
+				create = nil
+			}
+		}
+	}
+	if create != nil || state.Exists {
+		if _, err := ensureComponentVersion(ch, wrap, c, desired, create); err != nil {
+			return err
+		}
 	}
 	// kubectl wait on a CRD that does not exist fails at once and does not
 	// poll, so poll until the CRD exists first.
@@ -1208,6 +1244,27 @@ func applyMultusCRD(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, writ
 		return err
 	}
 	return exec.RunStreamed(ch, wrap, kubectlBin, "wait", "--for=condition=Established", "crd/"+multusCRDName, "--timeout=60s")
+}
+
+// multusCRDAdoptionVersion returns the multus-crd version to create on a
+// box whose multus HelmChart exists, like the multus-crd adoption of
+// stabilizer. skip is not empty when it must not be created yet, and says
+// why.
+func multusCRDAdoptionVersion(c components.Component, multusState components.HelmChartState) (version, skip string) {
+	v, ok := components.ParseVersion(multusState.Version)
+	switch {
+	case !ok:
+		return "", fmt.Sprintf("multus has version %q, which is not a chart version that ruddervirt-setup understands", multusState.Version)
+	case v.Build != "":
+		return "", fmt.Sprintf("multus runs the %s packaging, which renders the CRD itself. Stabilizer claims multus first", multusState.Version)
+	case multusState.FailurePolicy != "abort":
+		return "", "the multus HelmChart has no failurePolicy abort. Stabilizer claims multus first"
+	}
+	version, ok = c.Canonical(multusState.Version)
+	if !ok {
+		return "", fmt.Sprintf("multus-crd has no chart for multus %s. It follows once multus is at %s or newer", multusState.Version, c.Versions[0].Version)
+	}
+	return version, ""
 }
 
 // ruddervirtStorageChart is the embedded chart in
@@ -1234,6 +1291,41 @@ func applyRuddervirtStorage(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 	if profiles {
 		release += "-profiles"
 	}
+	// The install needs spec.forceConflicts, because cdi-controller owns the
+	// label app.kubernetes.io/managed-by on the StorageProfile. An older
+	// HelmChart CRD drops the field in silence, and the install then
+	// conflicts.
+	if !helmChartCRDHasForceConflicts() {
+		ch <- wrap("WARNING: the HelmChart CRD of this k3s has no spec.forceConflicts. The " + release + " install can fail on a field-manager conflict. Upgrade k3s, then apply again.")
+	}
+	// A failed release under failurePolicy abort never completes, and a
+	// changed HelmChart does not help: helm-controller finds the same failed
+	// release and waits again. Up to v2.3.0, the profiles release failed on
+	// every openebs cluster (no forceConflicts). Thus remove the failed
+	// release records of Helm. This removes only the bookkeeping of Helm,
+	// never a cluster object: each object of the chart has
+	// helm.sh/resource-policy keep, and takeOwnership adopts it again. A
+	// deployed revision before the failed one stays, and Helm upgrades from
+	// it.
+	cleared, err := clearFailedRelease(release)
+	if err != nil {
+		return err
+	}
+	if cleared {
+		// The stuck install Job retries on its next pod restart and
+		// finds no failed release, so do not stop on it.
+		ch <- wrap(fmt.Sprintf("Removed the failed release records of %s, so that Helm installs it again.", release))
+	} else {
+		// Say now, not after the full job wait, that the release waits
+		// for operator intervention.
+		stuck, err := components.InstallJobStuck(componentKubectl, "helm-install-"+release)
+		if err != nil {
+			return err
+		}
+		if stuck {
+			return fmt.Errorf("%s", components.FailedReleaseMessage(release, components.HelmChartNamespace()))
+		}
+	}
 	ch <- wrap(fmt.Sprintf("Applying %s...", release))
 	// When the chart or its values changed (after a self-update, for
 	// example), the old Complete Job can still exist right after the apply.
@@ -1249,6 +1341,18 @@ func applyRuddervirtStorage(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 	}, func() error {
 		return WaitForHelmInstallJob(ch, wrap, kubectlBin, "kube-system", "job/helm-install-"+release, release)
 	})
+}
+
+// clearFailedRelease deletes the Helm release Secrets of release that have
+// status failed, in the target namespace kube-system. It reports whether it
+// deleted one.
+func clearFailedRelease(release string) (bool, error) {
+	out, err := componentKubectl("-n", "kube-system", "delete", "secret",
+		"-l", "owner=helm,name="+release+",status=failed", "--ignore-not-found")
+	if err != nil {
+		return false, fmt.Errorf("delete the failed release records of %s: %w: %s", release, err, strings.TrimSpace(string(out)))
+	}
+	return strings.Contains(string(out), " deleted"), nil
 }
 
 // applyStorageEngine applies the HelmChart files of engine

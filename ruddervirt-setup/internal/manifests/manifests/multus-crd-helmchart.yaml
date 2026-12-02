@@ -10,10 +10,14 @@
 # and before Aileron, because the Aileron chart applies its own
 # NetworkAttachmentDefinition ("egress-external").
 #
-# The version is not a setting. PrepareK3sStep puts in the catalog target of
-# multus (internal/components/stabilizer-components.json), for example
-# "4.3.204". rke2-charts publishes the two charts with the same versions.
-# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# The version is not a setting. It comes from the multus-crd entry of the
+# stabilizer catalog (internal/components/stabilizer-components.json), at the
+# release of the configured multus version, for example "4.3.208". On a box
+# that already has a multus HelmChart, applyMultusCRD (internal/k3s/k3s.go)
+# follows the adoption guards of stabilizer: the release that multus runs,
+# and only for a claimed multus (failurePolicy abort) on the plain packaging.
+# The code creates it with kubectl create, never with apply.
+# When the HelmChart exists, ruddervirt-setup sends a patch of
 # spec.version only, and never applies this file over it.
 #
 # takeOwnership: true  -> Helm adopts the CRD that an older ruddervirt-setup

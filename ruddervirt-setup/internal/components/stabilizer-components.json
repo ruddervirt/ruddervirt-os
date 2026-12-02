@@ -154,11 +154,36 @@
       "detail": "The pod network, and with it the NATS connection of this zone, depends on it. If the upgrade fails, the zone can go dark, and only someone on the box can recover it. The status record written before the patch is then the last report."
     },
     {
+      "key": "multus-crd",
+      "helmchart": "multus-crd",
+      "chart": "rke2-multus-crd",
+      "repo": "https://rke2-charts.rancher.io",
+      "target": "4.3.208",
+      "versions": [
+        {
+          "version": "4.3.204"
+        },
+        {
+          "version": "4.3.208"
+        }
+      ],
+      "max_minor_step": 0,
+      "adopt": {
+        "target_namespace": "kube-system",
+        "version_of": "multus"
+      },
+      "crds": [
+        "network-attachment-definitions.k8s.cni.cncf.io"
+      ],
+      "summary": "The Multus CRDs, NetworkAttachmentDefinition above all.",
+      "detail": "An upgrade applies the CRDs of the new release. Nothing restarts, and existing NetworkAttachmentDefinitions stay valid. Adoption takes over the CRD that ruddervirt-os applied, or that an older multus chart left behind, at the release multus runs."
+    },
+    {
       "key": "multus",
       "helmchart": "multus",
       "chart": "rke2-multus",
       "repo": "https://rke2-charts.rancher.io",
-      "target": "4.3.204",
+      "target": "4.3.208",
       "versions": [
         {
           "version": "v4.3.017"
@@ -168,6 +193,9 @@
         },
         {
           "version": "4.3.204"
+        },
+        {
+          "version": "4.3.208"
         }
       ],
       "max_minor_step": 0,

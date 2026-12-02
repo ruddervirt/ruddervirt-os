@@ -4,6 +4,7 @@ package k3s
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/exec"
+	"ruddervirt-setup/internal/manifests"
 )
 
 // This file makes the install steps and the Update screen coexist with
@@ -63,12 +65,23 @@ func waitForNoActiveInstallJobs(ch chan<- exec.StepMsg, wrap func(string) exec.S
 
 // waitForRelease waits until the install Job of c completed for version.
 // After a patch, helm-controller replaces the Job, so a wait on the Job name
-// alone can see the old Job that already completed.
+// alone can see the old Job that already completed. It stops early when the
+// Job is stuck (components.InstallStuckAfter): the release failed under
+// failurePolicy abort, and no wait ends that.
 func waitForRelease(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, c components.Component, version string) error {
-	return PollUntil(ch, wrap, fmt.Sprintf("Waiting for %s to release %s", c.Key, version), releaseWait.attempts, releaseWait.interval, func() bool {
+	stuck := false
+	err := PollUntil(ch, wrap, fmt.Sprintf("Waiting for %s to release %s", c.Key, version), releaseWait.attempts, releaseWait.interval, func() bool {
 		released, err := components.ReleasedVersion(componentKubectl, c)
-		return err == nil && released == version
+		if err == nil && released == version {
+			return true
+		}
+		stuck, _ = components.InstallJobStuck(componentKubectl, c.JobName())
+		return stuck
 	})
+	if stuck {
+		return c.FailedReleaseError()
+	}
+	return err
 }
 
 // componentResult says what ensureComponentVersion did.
@@ -82,17 +95,26 @@ const (
 
 // ensureComponentVersion makes the HelmChart of c run desired.
 //
-//   - No HelmChart: call create, which applies the full manifest. create is
-//     nil when the caller must not create it; that is an error.
+//   - No HelmChart: call create, which creates the full manifest with
+//     kubectl create (manifests.RenderAndCreate). create is nil when the
+//     caller must not create it; that is an error. If create returns
+//     manifests.ErrAlreadyExists, stabilizer created the HelmChart in
+//     between, and it is handled as an existing one.
 //   - A HelmChart at desired, or at a newer version: change nothing. The
 //     live version is the truth, and nothing here downgrades.
-//   - A HelmChart at an older version: send a merge patch of spec.version
-//     only, after the guards of components.PlanVersionPatch, then wait for
-//     the release.
+//   - A HelmChart at an older version: wait for running install jobs, read
+//     the HelmChart again, and decide again on that fresh read. Then send a
+//     patch of spec.version only, after the guards of
+//     components.PlanVersionPatch, and wait for the release. The patch tests
+//     the version it read, so a change by stabilizer in between makes the API
+//     server refuse it.
 //   - A HelmChart at an older version whose failurePolicy is not abort: show
 //     a warning and change nothing. ruddervirt-setup does not upgrade such a
 //     HelmChart. A multus HelmChart from an older ruddervirt-setup has no
 //     failurePolicy, and the install steps must not fail on it each time.
+//   - A HelmChart whose own install job is stuck (its release failed under
+//     abort): return an error that says how to clear it. A stuck job of
+//     another chart only gives a warning.
 //
 // It never applies the manifest over an existing HelmChart, so valuesContent
 // and every other field that stabilizer or an operator set stay.
@@ -109,38 +131,50 @@ func ensureComponentVersion(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 		if !ok {
 			return componentUnchanged, fmt.Errorf("%s %q is not a listed version; listed: %v", c.Key, desired, c.VersionStrings())
 		}
-		return componentCreated, create(target)
-	}
-
-	live := state.Version
-	if desired == live {
-		ch <- wrap(fmt.Sprintf("%s is at %s. Nothing to change.", c.Key, live))
-		return componentUnchanged, nil
-	}
-	if cmp, ok := components.CompareVersions(desired, live); ok && cmp < 0 {
-		ch <- wrap(fmt.Sprintf("%s runs %s on the cluster, which is newer than %s. Keeping %s.", c.Key, live, desired, live))
-		return componentUnchanged, nil
-	}
-	target, ok := c.Canonical(desired)
-	if !ok {
-		return componentUnchanged, fmt.Errorf("%s %q is not a listed version; listed: %v", c.Key, desired, c.VersionStrings())
-	}
-	if target == live {
-		ch <- wrap(fmt.Sprintf("%s is at %s. Nothing to change.", c.Key, live))
-		return componentUnchanged, nil
-	}
-
-	if state.FailurePolicy != "abort" {
-		policy := state.FailurePolicy
-		if policy == "" {
-			policy = "unset"
+		if err := create(target); !errors.Is(err, manifests.ErrAlreadyExists) {
+			return componentCreated, err
 		}
-		ch <- wrap(fmt.Sprintf("WARNING: the %s HelmChart has failurePolicy %s, not abort. A failed upgrade then runs helm uninstall, so ruddervirt-setup does not upgrade it. %s stays at %s, not %s. Set failurePolicy: abort on the box, or let stabilizer claim it.",
-			c.Key, policy, c.Key, live, target))
-		return componentUnchanged, nil
+		ch <- wrap(fmt.Sprintf("The %s HelmChart was created by someone else (stabilizer adoption) in the meantime. Using it.", c.Key))
+		if state, err = components.LoadHelmChart(componentKubectl, c); err != nil {
+			return componentUnchanged, err
+		}
+		if !state.Exists {
+			return componentUnchanged, fmt.Errorf("kubectl create of the %s HelmChart said it already exists, but it cannot be read", c.Key)
+		}
 	}
 
-	in := components.PatchInput{Component: c, State: state, Target: target}
+	// Decide once before the wait, so that a HelmChart with nothing to change
+	// does not wait for install jobs at all.
+	if _, done, err := componentUpgradeTarget(ch, wrap, c, state, desired); err != nil || done {
+		return componentUnchanged, err
+	}
+
+	// The wait can take minutes, and the job it waits for can be a
+	// stabilizer upgrade of this same component. Read the HelmChart again and
+	// decide on that read.
+	waitForNoActiveInstallJobs(ch, wrap)
+	if state, err = components.LoadHelmChart(componentKubectl, c); err != nil {
+		return componentUnchanged, err
+	}
+	if !state.Exists {
+		return componentUnchanged, fmt.Errorf("the %s HelmChart was deleted while ruddervirt-setup waited", c.Key)
+	}
+	target, done, err := componentUpgradeTarget(ch, wrap, c, state, desired)
+	if err != nil || done {
+		return componentUnchanged, err
+	}
+
+	jobs, err := components.ListInstallJobs(componentKubectl)
+	if err != nil {
+		return componentUnchanged, err
+	}
+	if jobs.IsStuck(c) {
+		return componentUnchanged, c.FailedReleaseError()
+	}
+	if len(jobs.Stuck) > 0 {
+		ch <- wrap(fmt.Sprintf("WARNING: these install jobs wait for operator intervention after a failed release: %s. They do not block %s.", strings.Join(jobs.Stuck, ", "), c.Key))
+	}
+	in := components.PatchInput{Component: c, State: state, Target: target, ActiveJobs: jobs.Running}
 	if c.CRDsFrom != "" {
 		crds := components.MustGet(c.CRDsFrom)
 		crdsState, err := components.LoadHelmChart(componentKubectl, crds)
@@ -154,20 +188,61 @@ func ensureComponentVersion(ch chan<- exec.StepMsg, wrap func(string) exec.StepM
 			}
 		}
 	}
-	waitForNoActiveInstallJobs(ch, wrap)
-	if in.ActiveJobs, err = components.ActiveInstallJobs(componentKubectl); err != nil {
-		return componentUnchanged, err
-	}
 	patch, err := components.PlanVersionPatch(in)
 	if err != nil {
 		return componentUnchanged, err
 	}
+	live := state.Version
 	ch <- wrap(fmt.Sprintf("Patching %s/%s spec.version %s -> %s...", components.HelmChartNamespace(), c.HelmChart, live, target))
-	if err := exec.RunStreamed(ch, wrap, kubectlBinPath, "-n", components.HelmChartNamespace(), "patch", "helmchart.helm.cattle.io", c.HelmChart,
-		"--type=merge", "-p", string(patch)); err != nil {
-		return componentUnchanged, err
+	if patchErr := exec.RunStreamed(ch, wrap, kubectlBinPath, "-n", components.HelmChartNamespace(), "patch", "helmchart.helm.cattle.io", c.HelmChart,
+		"--type=json", "-p", string(patch)); patchErr != nil {
+		// The test step of the patch fails when the version changed after
+		// the read. Read again to tell that case from other errors.
+		after, err := components.LoadHelmChart(componentKubectl, c)
+		if err != nil || !after.Exists || after.Version == live {
+			return componentUnchanged, patchErr
+		}
+		ch <- wrap(fmt.Sprintf("%s changed from %s to %s in the meantime (stabilizer). The patch was not applied.", c.Key, live, after.Version))
+		if cmp, ok := components.CompareVersions(after.Version, target); ok && cmp >= 0 {
+			return componentUnchanged, nil
+		}
+		return componentUnchanged, fmt.Errorf("%s changed from %s to %s while ruddervirt-setup patched it to %s. Apply again", c.Key, live, after.Version, target)
 	}
 	return componentPatched, waitForRelease(ch, wrap, c, target)
+}
+
+// componentUpgradeTarget decides what ensureComponentVersion does with an
+// existing HelmChart in state. done is true when nothing changes: the
+// HelmChart is at desired or newer, or its failurePolicy is not abort (a
+// warning). Otherwise target is the listed version to patch to.
+func componentUpgradeTarget(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, c components.Component, state components.HelmChartState, desired string) (target string, done bool, err error) {
+	live := state.Version
+	if desired == live {
+		ch <- wrap(fmt.Sprintf("%s is at %s. Nothing to change.", c.Key, live))
+		return "", true, nil
+	}
+	if cmp, ok := components.CompareVersions(desired, live); ok && cmp < 0 {
+		ch <- wrap(fmt.Sprintf("%s runs %s on the cluster, which is newer than %s. Keeping %s.", c.Key, live, desired, live))
+		return "", true, nil
+	}
+	target, ok := c.Canonical(desired)
+	if !ok {
+		return "", false, fmt.Errorf("%s %q is not a listed version; listed: %v", c.Key, desired, c.VersionStrings())
+	}
+	if target == live {
+		ch <- wrap(fmt.Sprintf("%s is at %s. Nothing to change.", c.Key, live))
+		return "", true, nil
+	}
+	if state.FailurePolicy != "abort" {
+		policy := state.FailurePolicy
+		if policy == "" {
+			policy = "unset"
+		}
+		ch <- wrap(fmt.Sprintf("WARNING: the %s HelmChart has failurePolicy %s, not abort. A failed upgrade then runs helm uninstall, so ruddervirt-setup does not upgrade it. %s stays at %s, not %s. Set failurePolicy: abort on the box, or let stabilizer claim it.",
+			c.Key, policy, c.Key, live, target))
+		return "", true, nil
+	}
+	return target, false, nil
 }
 
 // operatorInstalledWithoutChart reports whether c (kubevirt or cdi) runs
@@ -366,8 +441,12 @@ func applyAndWaitForJob(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, 
 // waitForJobReplaced waits until helm-controller replaced the install Job
 // name (its UID is not oldUID) and the new Job is Complete. A change of a
 // HelmChartConfig keeps the chart version, so waitForRelease cannot see it.
+//
+// It stops early when the new Job is stuck (components.InstallStuckAfter):
+// the release failed under failurePolicy abort, and no wait ends that.
 func waitForJobReplaced(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, name, oldUID string) error {
-	return PollUntil(ch, wrap, fmt.Sprintf("Waiting for a new %s job to complete", name), releaseWait.attempts, releaseWait.interval, func() bool {
+	stuck := false
+	err := PollUntil(ch, wrap, fmt.Sprintf("Waiting for a new %s job to complete", name), releaseWait.attempts, releaseWait.interval, func() bool {
 		j, ok := getInstallJob(name)
 		if !ok || j.Metadata.UID == "" || j.Metadata.UID == oldUID {
 			return false
@@ -377,6 +456,11 @@ func waitForJobReplaced(ch chan<- exec.StepMsg, wrap func(string) exec.StepMsg, 
 				return true
 			}
 		}
-		return false
+		stuck, _ = components.InstallJobStuck(componentKubectl, name)
+		return stuck
 	})
+	if stuck {
+		return fmt.Errorf("%s", components.FailedReleaseMessage(strings.TrimPrefix(name, "helm-install-"), components.HelmChartNamespace()))
+	}
+	return err
 }

@@ -14,6 +14,7 @@ import (
 	"ruddervirt-setup/internal/components"
 	"ruddervirt-setup/internal/exec"
 	"ruddervirt-setup/internal/exec/exectest"
+	"ruddervirt-setup/internal/manifests"
 )
 
 // fakeChart is one HelmChart in fakeCluster.
@@ -29,8 +30,15 @@ type fakeCluster struct {
 	released    map[string]string
 	deployments map[string]bool // "namespace/name"
 	activeJobs  []string
-	noForce     bool // the HelmChart CRD has no spec.forceConflicts
-	nadCRD      bool // the NetworkAttachmentDefinition CRD exists without a multus-crd HelmChart
+	// stuckJobs are active install Jobs of a failed release under abort:
+	// no ready pod, started long ago (components.InstallStuckAfter).
+	stuckJobs []string
+	noForce   bool // the HelmChart CRD has no spec.forceConflicts
+	// failedReleases are Helm releases with a release Secret of status
+	// failed. A delete of those Secrets also ends the stuck install Job of
+	// the release, like its next pod restart on a cluster.
+	failedReleases map[string]bool
+	nadCRD         bool // the NetworkAttachmentDefinition CRD exists without a multus-crd HelmChart
 
 	configs map[string]string // HelmChartConfig name -> valuesContent
 	jobUIDs map[string]int    // HelmChart name -> generation of its install job
@@ -40,10 +48,15 @@ type fakeCluster struct {
 	// error other than NotFound (a timeout, for example).
 	deploymentErr string
 
-	applied []string // content of each apply -f of a HelmChart
-	patches []string // "name json"
-	labeled bool
-	events  []string // "label", "config <name>", "chart <name>", "patch <name>", in order
+	applied []string // content of each apply -f or create -f of a HelmChart
+	creates int      // number of create -f calls
+	// patches has the effective change of each accepted patch, as
+	// `name {"spec":{"version":"X"}}`. rawPatches has the patch as sent.
+	patches    []string
+	rawPatches []string
+	refused    int // patches that the API server refused (a failed test op)
+	labeled    bool
+	events     []string // "label", "config <name>", "chart <name>", "patch <name>", in order
 }
 
 func newFakeCluster() *fakeCluster {
@@ -108,12 +121,21 @@ func (f *fakeCluster) respond(name string, args []string) exectest.Outcome {
 	case exectest.CmdContains(name, args, "get", "jobs", "-o", "json"):
 		var items []map[string]any
 		for _, j := range f.activeJobs {
-			items = append(items, map[string]any{"metadata": map[string]any{"name": j}, "status": map[string]any{"active": 1}})
+			items = append(items, map[string]any{"metadata": map[string]any{"name": j}, "status": map[string]any{"active": 1, "ready": 1, "startTime": time.Now().UTC().Format(time.RFC3339)}})
+		}
+		for _, j := range f.stuckJobs {
+			items = append(items, map[string]any{"metadata": map[string]any{"name": j}, "status": map[string]any{"active": 1, "ready": 0, "startTime": stuckStart()}})
 		}
 		out, _ := json.Marshal(map[string]any{"items": items})
 		return exectest.Outcome{Out: out}
 	case exectest.CmdContains(name, args, "get", "job", "helm-install-", "-o", "json"):
 		chartName := strings.TrimPrefix(argAfter(args, "job"), "helm-install-")
+		for _, j := range f.stuckJobs {
+			if j == argAfter(args, "job") {
+				out := fmt.Sprintf(`{"metadata":{"uid":"uid-%d"},"status":{"active":1,"ready":0,"startTime":%q}}`, f.jobUIDs[chartName], stuckStart())
+				return exectest.Outcome{Out: []byte(out)}
+			}
+		}
 		v, ok := f.released[chartName]
 		if !ok {
 			return exectest.Outcome{Out: []byte("Error from server (NotFound)"), Err: exectest.ErrFake}
@@ -142,25 +164,50 @@ func (f *fakeCluster) respond(name string, args []string) exectest.Outcome {
 	case exectest.CmdContains(name, args, "patch", "helmchart.helm.cattle.io"):
 		chartName := argAfter(args, "helmchart.helm.cattle.io")
 		patch := argAfter(args, "-p")
-		f.patches = append(f.patches, chartName+" "+patch)
-		var p struct {
-			Spec struct {
-				Version string `json:"version"`
-			} `json:"spec"`
+		f.rawPatches = append(f.rawPatches, chartName+" "+patch)
+		version := ""
+		if argAfter(args, "--type") == "json" || strings.Contains(line, "--type=json") {
+			var ops []map[string]string
+			_ = json.Unmarshal([]byte(patch), &ops)
+			for _, op := range ops {
+				switch op["op"] {
+				case "test":
+					if op["path"] != "/spec/version" || op["value"] != f.charts[chartName].Version {
+						f.refused++
+						return exectest.Outcome{Out: []byte(`The request is invalid: the server rejected our request due to an error in our request`), Err: exectest.ErrFake}
+					}
+				case "replace":
+					version = op["value"]
+				}
+			}
+		} else {
+			var p struct {
+				Spec struct {
+					Version string `json:"version"`
+				} `json:"spec"`
+			}
+			_ = json.Unmarshal([]byte(patch), &p)
+			version = p.Spec.Version
 		}
-		_ = json.Unmarshal([]byte(patch), &p)
-		f.charts[chartName].Version = p.Spec.Version
-		f.released[chartName] = p.Spec.Version
+		f.patches = append(f.patches, chartName+` {"spec":{"version":"`+version+`"}}`)
+		f.charts[chartName].Version = version
+		f.released[chartName] = version
 		f.jobUIDs[chartName]++
 		f.gens["chart/"+chartName]++
 		f.events = append(f.events, "patch "+chartName)
 		return exectest.Outcome{}
-	case exectest.CmdContains(name, args, "apply", "-f"):
+	case exectest.CmdContains(name, args, "apply", "-f") || exectest.CmdContains(name, args, "create", "-f"):
 		data, err := os.ReadFile(args[len(args)-1])
 		if err != nil {
 			return exectest.Outcome{}
 		}
 		s := string(data)
+		if exectest.CmdContains(name, args, "create", "-f") {
+			f.creates++
+			if n := firstMatch(manifestNameRE, s); f.charts[n] != nil {
+				return exectest.Outcome{Out: []byte(`Error from server (AlreadyExists): error when creating "x.yaml": helmcharts.helm.cattle.io "` + n + `" already exists`), Err: exectest.ErrFake}
+			}
+		}
 		if strings.Contains(s, "kind: HelmChartConfig") {
 			n := firstMatch(manifestNameRE, s)
 			vc := s[strings.Index(s, "valuesContent: |-")+len("valuesContent: |-"):]
@@ -189,6 +236,22 @@ func (f *fakeCluster) respond(name string, args []string) exectest.Outcome {
 			f.released[n] = firstMatch(manifestVersionRE, s)
 		}
 		return exectest.Outcome{}
+	case exectest.CmdContains(name, args, "delete", "secret"):
+		sel := argAfter(args, "-l")
+		for rel := range f.failedReleases {
+			if sel == "owner=helm,name="+rel+",status=failed" {
+				delete(f.failedReleases, rel)
+				var jobs []string
+				for _, j := range f.stuckJobs {
+					if j != "helm-install-"+rel {
+						jobs = append(jobs, j)
+					}
+				}
+				f.stuckJobs = jobs
+				return exectest.Outcome{Out: []byte(`secret "sh.helm.release.v1.` + rel + `.v1" deleted`)}
+			}
+		}
+		return exectest.Outcome{}
 	case strings.Contains(line, "label nodes"):
 		f.labeled = true
 		f.events = append(f.events, "label")
@@ -211,6 +274,11 @@ func (f *fakeCluster) run(t *testing.T, fn func()) *exectest.FakeRunner {
 }
 
 func noWriteFile(string, []byte) error { return nil }
+
+// stuckStart is a start time older than components.InstallStuckAfter.
+func stuckStart() string {
+	return time.Now().Add(-components.InstallStuckAfter - time.Minute).UTC().Format(time.RFC3339)
+}
 
 func drain(ch chan exec.StepMsg) string {
 	close(ch)
@@ -544,7 +612,7 @@ func TestApplyMultusCRD(t *testing.T) {
 		f := newFakeCluster()
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "") })
 		if err != nil || len(f.applied) != 1 {
 			t.Fatalf("applyMultusCRD() = %v, applied %d", err, len(f.applied))
 		}
@@ -567,7 +635,7 @@ func TestApplyMultusCRD(t *testing.T) {
 		addCRDChart(f, "v4.3.118")
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		r := f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "") })
 		if err != nil || len(f.applied) != 0 || strings.Join(f.patches, "|") != `multus-crd {"spec":{"version":"`+target+`"}}` {
 			t.Errorf("err = %v, applied %d, patches = %v", err, len(f.applied), f.patches)
 		}
@@ -581,7 +649,7 @@ func TestApplyMultusCRD(t *testing.T) {
 		addCRDChart(f, "4.3.208")
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "") })
 		if err != nil || len(f.applied) != 0 || len(f.patches) != 0 {
 			t.Errorf("err = %v, applied %d, patches = %v; want no change", err, len(f.applied), f.patches)
 		}
@@ -592,7 +660,7 @@ func TestApplyMultusCRD(t *testing.T) {
 		f.noForce, f.nadCRD = true, true
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "") })
 		if err != nil || len(f.applied) != 0 {
 			t.Errorf("applyMultusCRD() = %v, applied %d; want a skip", err, len(f.applied))
 		}
@@ -606,7 +674,7 @@ func TestApplyMultusCRD(t *testing.T) {
 		f.noForce = true
 		ch := make(chan exec.StepMsg, 100)
 		var err error
-		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath) })
+		f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "") })
 		if err == nil || !strings.Contains(err.Error(), "forceConflicts") || len(f.applied) != 0 {
 			t.Errorf("applyMultusCRD() = %v, applied %d; want an error", err, len(f.applied))
 		}
@@ -827,4 +895,238 @@ func TestApplyAndWaitForJob(t *testing.T) {
 			t.Errorf("a new install job started for an unchanged config")
 		}
 	})
+}
+
+// respondWith runs fn against f with a hook that sees each kubectl call
+// before the fake cluster answers it.
+func (f *fakeCluster) respondWith(t *testing.T, hook func(name string, args []string), fn func()) {
+	t.Helper()
+	savedJobs, savedRelease := installJobWait, releaseWait
+	installJobWait.attempts, installJobWait.interval = 5, time.Millisecond
+	releaseWait.attempts, releaseWait.interval = 5, time.Millisecond
+	t.Cleanup(func() { installJobWait, releaseWait = savedJobs, savedRelease })
+	r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+		hook(name, args)
+		return f.respond(name, args)
+	}}
+	exectest.WithFakeRunner(r, fn)
+}
+
+// TestEnsureComponentVersionRereadsAfterTheJobWait: stabilizer upgrades the
+// component while ruddervirt-setup waits for its install job. The decision
+// uses the HelmChart as it is after the wait, so nothing moves it back.
+func TestEnsureComponentVersionRereadsAfterTheJobWait(t *testing.T) {
+	f := newFakeCluster()
+	f.add(components.KubeVirt, "1.8.2", "abort")
+	f.activeJobs = []string{"helm-install-kubevirt"} // the upgrade of stabilizer
+	calls := 0
+	ch := make(chan exec.StepMsg, 100)
+	var res componentResult
+	var err error
+	f.respondWith(t, func(name string, args []string) {
+		if exectest.CmdContains(name, args, "get", "jobs", "-o", "json") {
+			if calls++; calls > 1 {
+				f.charts["kubevirt"].Version = "1.9.1+fix.1"
+				f.released["kubevirt"] = "1.9.1+fix.1"
+				f.activeJobs = nil
+			}
+		}
+	}, func() {
+		res, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.KubeVirt), "1.9.1", nil)
+	})
+	if err != nil || res != componentUnchanged || len(f.rawPatches) != 0 {
+		t.Fatalf("ensureComponentVersion() = %v, %v, patches %v; want unchanged with no patch", res, err, f.rawPatches)
+	}
+	if out := drain(ch); !strings.Contains(out, "newer than 1.9.1. Keeping 1.9.1+fix.1") {
+		t.Errorf("no keep message in:\n%s", out)
+	}
+}
+
+// TestEnsureComponentVersionPatchTestsTheReadVersion: the patch carries a
+// test of the version that the guards read. When stabilizer changes the
+// version between the read and the patch, the API server refuses it.
+func TestEnsureComponentVersionPatchTestsTheReadVersion(t *testing.T) {
+	t.Run("the patch tests the live version", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.CDI, "1.64.0", "abort")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.CDI), "1.65.0", nil)
+		})
+		want := `cdi [{"op":"test","path":"/spec/version","value":"1.64.0"},{"op":"replace","path":"/spec/version","value":"1.65.0"}]`
+		if err != nil || strings.Join(f.rawPatches, "|") != want {
+			t.Errorf("err = %v, patches = %v, want %s", err, f.rawPatches, want)
+		}
+	})
+
+	for _, tc := range []struct {
+		name, moved string
+		wantErr     bool
+	}{
+		{"stabilizer moved it to the target or newer", "1.9.1+fix.1", false},
+		{"stabilizer moved it, but not far enough", "1.9.1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCluster()
+			f.add(components.KubeVirt, "1.8.2", "abort")
+			ch := make(chan exec.StepMsg, 100)
+			var err error
+			f.respondWith(t, func(name string, args []string) {
+				if exectest.CmdContains(name, args, "patch", "helmchart.helm.cattle.io") {
+					f.charts["kubevirt"].Version = tc.moved
+				}
+			}, func() {
+				_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.KubeVirt), "1.9.1+fix.1", nil)
+			})
+			if f.refused != 1 || len(f.patches) != 0 || f.charts["kubevirt"].Version != tc.moved {
+				t.Fatalf("refused %d, patches %v, version %s; want one refused patch and %s kept", f.refused, f.patches, f.charts["kubevirt"].Version, tc.moved)
+			}
+			if (err != nil) != tc.wantErr {
+				t.Errorf("err = %v, want error %v", err, tc.wantErr)
+			}
+			if out := drain(ch); !strings.Contains(out, "changed from 1.8.2 to "+tc.moved+" in the meantime") {
+				t.Errorf("no message about the change in:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestEnsureComponentVersionStuckJobs: a stuck install job (a failed release
+// under abort) blocks a change of its own component, but not of another.
+func TestEnsureComponentVersionStuckJobs(t *testing.T) {
+	t.Run("its own job is stuck", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.CDI, "1.64.0", "abort")
+		f.stuckJobs = []string{"helm-install-cdi"}
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.CDI), "1.65.0", nil)
+		})
+		if err == nil || !strings.Contains(err.Error(), "waits for operator intervention") || !strings.Contains(err.Error(), "-n cdi get secret") {
+			t.Errorf("err = %v, want the failed-release error for namespace cdi", err)
+		}
+		if len(f.rawPatches) != 0 {
+			t.Errorf("patched %v", f.rawPatches)
+		}
+	})
+
+	t.Run("another job is stuck", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.CDI, "1.64.0", "abort")
+		f.stuckJobs = []string{"helm-install-ruddervirt-storage-profiles"}
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.run(t, func() {
+			_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.CDI), "1.65.0", nil)
+		})
+		if err != nil || strings.Join(f.patches, "|") != `cdi {"spec":{"version":"1.65.0"}}` {
+			t.Errorf("err = %v, patches = %v; want the patch", err, f.patches)
+		}
+		if out := drain(ch); !strings.Contains(out, "WARNING: these install jobs wait for operator intervention") {
+			t.Errorf("no warning in:\n%s", out)
+		}
+	})
+
+	t.Run("the release fails after the patch", func(t *testing.T) {
+		f := newFakeCluster()
+		f.add(components.CDI, "1.64.0", "abort")
+		ch := make(chan exec.StepMsg, 100)
+		var err error
+		f.respondWith(t, func(name string, args []string) {
+			if exectest.CmdContains(name, args, "patch", "helmchart.helm.cattle.io") {
+				f.stuckJobs = []string{"helm-install-cdi"}
+			}
+		}, func() {
+			_, err = ensureComponentVersion(ch, testWrap, components.MustGet(components.CDI), "1.65.0", nil)
+		})
+		if err == nil || !strings.Contains(err.Error(), "waits for operator intervention") {
+			t.Errorf("err = %v, want the failed-release error", err)
+		}
+	})
+}
+
+// TestEnsureComponentVersionCreateRace: stabilizer adoption creates the
+// HelmChart between the read and the create. kubectl create fails, and the
+// HelmChart of stabilizer stays as it is.
+func TestEnsureComponentVersionCreateRace(t *testing.T) {
+	f := newFakeCluster()
+	ch := make(chan exec.StepMsg, 100)
+	var res componentResult
+	var err error
+	f.respondWith(t, func(name string, args []string) {
+		if exectest.CmdContains(name, args, "create", "-f") {
+			f.add(components.KubeVirt, "1.9.1+fix.1", "abort")
+		}
+	}, func() {
+		res, err = applyKubeVirtCDIStepOnly(ch, components.KubeVirt, "1.9.1")
+	})
+	if err != nil || res != componentUnchanged {
+		t.Fatalf("ensureComponentVersion() = %v, %v; want unchanged, nil", res, err)
+	}
+	if f.creates != 1 || len(f.rawPatches) != 0 || f.charts["kubevirt"].Version != "1.9.1+fix.1" {
+		t.Errorf("creates %d, patches %v, version %s; want one refused create and the stabilizer HelmChart kept",
+			f.creates, f.rawPatches, f.charts["kubevirt"].Version)
+	}
+	if out := drain(ch); !strings.Contains(out, "created by someone else") {
+		t.Errorf("no message about the other writer in:\n%s", out)
+	}
+}
+
+// applyKubeVirtCDIStepOnly runs ensureComponentVersion with the create
+// callback of applyKubeVirtCDIStep for one component.
+func applyKubeVirtCDIStepOnly(ch chan<- exec.StepMsg, key, version string) (componentResult, error) {
+	for _, kc := range kubevirtCDICharts {
+		if kc.Name != key {
+			continue
+		}
+		return ensureComponentVersion(ch, testWrap, components.MustGet(key), version, func(target string) error {
+			return manifests.RenderAndCreate(ch, testWrap, noWriteFile, kubectlBinPath, kc.Manifest, kc.Name+"-helmchart", []manifests.Placeholder{
+				{Token: kc.Token, Value: target},
+			})
+		})
+	}
+	return componentUnchanged, fmt.Errorf("no chart %s", key)
+}
+
+// TestApplyMultusCRDFollowsTheAdoptionGuards: on a box with a multus
+// HelmChart and no multus-crd HelmChart, ruddervirt-setup creates multus-crd
+// only where stabilizer would adopt it, and at the release multus runs.
+func TestApplyMultusCRDFollowsTheAdoptionGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name, multus, policy string
+		wantVersion          string // "" means no create
+	}{
+		{"multus on the +v packaging", "4.3.204+v1.3436", "abort", ""},
+		{"multus not claimed", "4.3.204", "", ""},
+		{"multus with no multus-crd chart", "v4.3.118", "abort", ""},
+		{"multus at an older listed release", "4.3.204", "abort", "4.3.204"},
+		{"multus at the target", "4.3.208", "abort", "4.3.208"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeCluster()
+			f.add(components.Multus, tc.multus, tc.policy)
+			f.nadCRD = true
+			ch := make(chan exec.StepMsg, 100)
+			var err error
+			f.run(t, func() { err = applyMultusCRD(ch, testWrap, noWriteFile, kubectlBinPath, "4.3.208") })
+			if err != nil {
+				t.Fatalf("applyMultusCRD() = %v", err)
+			}
+			out := drain(ch)
+			if tc.wantVersion == "" {
+				if len(f.applied) != 0 || f.charts["multus-crd"] != nil {
+					t.Errorf("created multus-crd; want no create")
+				}
+				if !strings.Contains(out, "WARNING: the multus-crd HelmChart was not created") {
+					t.Errorf("no warning in:\n%s", out)
+				}
+				return
+			}
+			if len(f.applied) != 1 || f.charts["multus-crd"] == nil || f.charts["multus-crd"].Version != tc.wantVersion {
+				t.Errorf("applied %d, multus-crd %+v; want a create at %s", len(f.applied), f.charts["multus-crd"], tc.wantVersion)
+			}
+		})
+	}
 }

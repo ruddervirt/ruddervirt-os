@@ -202,7 +202,7 @@ func TestHelmChartPlaceholders(t *testing.T) {
 		"cdi-helmchart.yaml":                {"__CDI_VERSION__", "oci://ghcr.io/ruddervirt/charts/cdi", "takeOwnership: true"},
 		"multus-crd-helmchart.yaml":         {"__MULTUS_CRD_VERSION__", "chart: rke2-multus-crd", "takeOwnership: true", "forceConflicts: true", "failurePolicy: abort"},
 		"kube-ovn-config.yaml":              {"kind: HelmChartConfig", "masterNodes: [__MASTER_NODES__]"},
-		"ruddervirt-storage-helmchart.yaml": {"__RELEASE_NAME__", "__CHART_CONTENT__", "__ENGINE__", "__CLASSES__", "__PROFILES__", "takeOwnership: true"},
+		"ruddervirt-storage-helmchart.yaml": {"__RELEASE_NAME__", "__CHART_CONTENT__", "__ENGINE__", "__CLASSES__", "__PROFILES__", "takeOwnership: true", "forceConflicts: true", "failurePolicy: abort"},
 	}
 	for file, tokens := range cases {
 		data, err := manifestsFS.ReadFile("manifests/" + file)

@@ -20,7 +20,7 @@
 # structs, or the chart's env block drift from this list.
 #
 # THIS LIST IS AN ALLOWLIST, AND IT IS CLOSED. Everything absent is
-# install.sh-only on purpose: deploymentZone and nats.url are the cluster's
+# on-box only on purpose: deploymentZone and nats.url are the cluster's
 # identity on a shared bus, nats.authSecret and the VPN egress secret name are
 # credentials, and image repositories decide what code runs. None of those
 # should be settable by whoever holds a publish permission on vm.request.{zone}.
@@ -58,18 +58,6 @@
 #              changes its own defaults.
 
 settings:
-  - key: ollama_enabled
-    path: ollama.enabled
-    env: SETTING_OLLAMA_ENABLED
-    type: bool
-    default: false
-    component: stabilizer
-    summary: In-cluster Ollama LLM, proxied by the `ollama` command.
-    detail: >-
-      Off by default because it requests 32Gi of memory — more than some zones
-      have allocatable in total. Enabling it on a small cluster will leave the
-      pod Pending rather than failing loudly.
-
   - key: aileron_ui_enabled
     path: aileron.aileronUI.enabled
     env: SETTING_AILERON_UI_ENABLED
@@ -154,6 +142,23 @@ settings:
       machines drains in batches instead of booting every VM at once. Requests
       beyond the limit queue in FIFO order. Unlimited means a mass grade boots
       every VM at once, which is how you brown out a small cluster.
+
+  - key: component_adopt_enabled
+    path: componentUpgrade.adopt
+    env: SETTING_COMPONENT_ADOPT_ENABLED
+    type: bool
+    default: false
+    component: stabilizer
+    summary: Adopt and claim the component charts that ruddervirt-os left unmanaged.
+    detail: >-
+      Lets the agent create the kubevirt, cdi, kube-ovn-crds and multus-crd
+      HelmCharts at the versions the box runs, and claim the multus HelmChart
+      (version and failurePolicy abort). Until a box has these, its components
+      do not upgrade. Adoption restarts no pods, but the multus claim rolls the
+      multus DaemonSet once. It also grants the agent create on HelmCharts in
+      kube-system, which helm-controller installs as cluster-admin. The Go code
+      creates only the fixed adoption objects. It does nothing while
+      componentUpgrade.enabled is false, which can only be set on the box.
 
   - key: watchdog_enabled
     path: watchdog.enabled

@@ -17,7 +17,6 @@ func TestStabilizerSettingDefsLoaded(t *testing.T) {
 		component    string
 		hasUnlimited bool
 	}{
-		{"ollama_enabled", "ollama.enabled", "SETTING_OLLAMA_ENABLED", StabilizerSettingBool, "stabilizer", false},
 		{"aileron_ui_enabled", "aileron.aileronUI.enabled", "SETTING_AILERON_UI_ENABLED", StabilizerSettingBool, "aileron", false},
 		{"build_max_cpu", "aileron.buildLimits.maxCPU", "SETTING_BUILD_MAX_CPU", StabilizerSettingInt, "aileron", true},
 		{"build_max_memory", "aileron.buildLimits.maxMemory", "SETTING_BUILD_MAX_MEMORY", StabilizerSettingQuantity, "aileron", true},
@@ -28,6 +27,7 @@ func TestStabilizerSettingDefsLoaded(t *testing.T) {
 		{"watchdog_enabled", "watchdog.enabled", "SETTING_WATCHDOG_ENABLED", StabilizerSettingBool, "stabilizer", false},
 		{"watchdog_vm_timeout_minutes", "watchdog.vmTimeoutMinutes", "SETTING_WATCHDOG_VM_TIMEOUT_MINUTES", StabilizerSettingInt, "stabilizer", false},
 		{"watchdog_max_vm_runtime_minutes", "watchdog.maxVMRuntimeMinutes", "SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES", StabilizerSettingInt, "stabilizer", false},
+		{"component_adopt_enabled", "componentUpgrade.adopt", "SETTING_COMPONENT_ADOPT_ENABLED", StabilizerSettingBool, "stabilizer", false},
 	}
 
 	for _, w := range want {

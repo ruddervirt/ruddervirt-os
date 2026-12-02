@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Kubectl runs kubectl with args and returns its combined output. The
@@ -92,7 +93,11 @@ type jobObject struct {
 		} `json:"template"`
 	} `json:"spec"`
 	Status struct {
-		Active     int `json:"active"`
+		Active int `json:"active"`
+		// Ready is the number of ready pods. It is nil on an API server
+		// that does not report it.
+		Ready      *int   `json:"ready"`
+		StartTime  string `json:"startTime"`
 		Conditions []struct {
 			Type   string `json:"type"`
 			Status string `json:"status"`
@@ -100,25 +105,111 @@ type jobObject struct {
 	} `json:"status"`
 }
 
-// ActiveInstallJobs returns the names of the helm-install-* Jobs in the
-// HelmChart namespace that are running now. This covers stabilizer, Aileron,
+// InstallStuckAfter is a copy of InstallStuckAfter in stabilizer. After an
+// install fails with failurePolicy abort, helm-controller re-creates the
+// install Job. Its pod finds the release "failed", prints "waiting for
+// operator intervention", and restarts up to a backoffLimit of 1000. The Job
+// stays active and never gets a Failed condition. So an install Job that is
+// active with no ready pod for this long counts as failed, not as running.
+const InstallStuckAfter = 15 * time.Minute
+
+// now is the clock of the stuck check. It is a variable so that tests can
+// set it.
+var now = time.Now
+
+// InstallJobs are the active helm-install-* Jobs in the HelmChart namespace.
+type InstallJobs struct {
+	// Running are the Jobs that install now.
+	Running []string
+	// Stuck are the Jobs of a failed release under failurePolicy abort (see
+	// InstallStuckAfter). They install nothing, so they do not block a
+	// change of another chart.
+	Stuck []string
+}
+
+// IsStuck reports whether the install Job of c is stuck.
+func (j InstallJobs) IsStuck(c Component) bool {
+	for _, n := range j.Stuck {
+		if n == c.JobName() {
+			return true
+		}
+	}
+	return false
+}
+
+// stuck reports whether an active Job has had no ready pod for
+// InstallStuckAfter. A Job with no ready count or no start time is not
+// stuck, so it still blocks a change, like a running one.
+func (j jobObject) stuck() bool {
+	if j.Status.Active == 0 || j.Status.Ready == nil || *j.Status.Ready > 0 {
+		return false
+	}
+	start, err := time.Parse(time.RFC3339, j.Status.StartTime)
+	if err != nil {
+		return false
+	}
+	return now().Sub(start) >= InstallStuckAfter
+}
+
+// ListInstallJobs returns the active helm-install-* Jobs in the HelmChart
+// namespace, split into running and stuck. This covers stabilizer, Aileron,
 // and every component, like the guard of stabilizer.
-func ActiveInstallJobs(kubectl Kubectl) ([]string, error) {
+func ListInstallJobs(kubectl Kubectl) (InstallJobs, error) {
 	out, err := kubectl("-n", HelmChartNamespace(), "get", "jobs", "-o", "json")
 	if err != nil {
-		return nil, fmt.Errorf("list jobs in %s: %w: %s", HelmChartNamespace(), err, strings.TrimSpace(string(out)))
+		return InstallJobs{}, fmt.Errorf("list jobs in %s: %w: %s", HelmChartNamespace(), err, strings.TrimSpace(string(out)))
 	}
 	var list jobList
 	if err := json.Unmarshal(out, &list); err != nil {
-		return nil, fmt.Errorf("parse jobs in %s: %w", HelmChartNamespace(), err)
+		return InstallJobs{}, fmt.Errorf("parse jobs in %s: %w", HelmChartNamespace(), err)
 	}
-	var active []string
+	var jobs InstallJobs
 	for _, j := range list.Items {
-		if strings.HasPrefix(j.Metadata.Name, "helm-install-") && j.Status.Active > 0 {
-			active = append(active, j.Metadata.Name)
+		if !strings.HasPrefix(j.Metadata.Name, "helm-install-") || j.Status.Active == 0 {
+			continue
+		}
+		if j.stuck() {
+			jobs.Stuck = append(jobs.Stuck, j.Metadata.Name)
+		} else {
+			jobs.Running = append(jobs.Running, j.Metadata.Name)
 		}
 	}
-	return active, nil
+	return jobs, nil
+}
+
+// ActiveInstallJobs returns the names of the helm-install-* Jobs in the
+// HelmChart namespace that install now. A stuck Job (InstallStuckAfter) is
+// not in the list.
+func ActiveInstallJobs(kubectl Kubectl) ([]string, error) {
+	jobs, err := ListInstallJobs(kubectl)
+	return jobs.Running, err
+}
+
+// InstallJobStuck reports whether the install Job jobName in the HelmChart
+// namespace is stuck: its release failed under failurePolicy abort. A
+// missing Job is not stuck.
+func InstallJobStuck(kubectl Kubectl, jobName string) (bool, error) {
+	out, err := kubectl("-n", HelmChartNamespace(), "get", "job", jobName, "-o", "json")
+	if err != nil {
+		if isNotFound(out) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read job %s: %w: %s", jobName, err, strings.TrimSpace(string(out)))
+	}
+	var j jobObject
+	if err := json.Unmarshal(out, &j); err != nil {
+		return false, fmt.Errorf("parse job %s: %w", jobName, err)
+	}
+	return j.stuck(), nil
+}
+
+// FailedReleaseMessage is the text for a component whose release failed
+// under failurePolicy abort. A new version does not help, because
+// helm-controller finds the same failed release and waits again.
+func FailedReleaseMessage(helmChart, targetNamespace string) string {
+	return fmt.Sprintf("the %s release failed, and its install job helm-install-%s waits for operator intervention. "+
+		"Clear the failed release on the box (see `kubectl -n %s get secret -l owner=helm,name=%s,status=failed`), then apply again",
+		helmChart, helmChart, targetNamespace, helmChart)
 }
 
 // ReleasedVersion returns the VERSION of the install Job of c once that Job
@@ -172,8 +263,12 @@ type PatchInput struct {
 }
 
 // PlanVersionPatch applies the guards of stabilizer to a menu change of an
-// existing component HelmChart, and returns the merge patch to send. The
-// patch has spec.version and nothing else. The guards are:
+// existing component HelmChart, and returns the JSON patch to send (kubectl
+// patch --type=json). The patch first tests that spec.version is still
+// State.Version, then replaces spec.version, and changes nothing else. If
+// stabilizer changed the version after the read, the API server refuses
+// the whole patch, so a stale read never moves a component back. The
+// guards are:
 //
 //   - the HelmChart exists, has the listed chart and repo, and has no
 //     spec.chartContent;
@@ -224,5 +319,8 @@ func PlanVersionPatch(in PatchInput) ([]byte, error) {
 	if len(in.ActiveJobs) > 0 {
 		return nil, fmt.Errorf("an install job is running (%s). Wait until it finishes, then try again", strings.Join(in.ActiveJobs, ", "))
 	}
-	return json.Marshal(map[string]any{"spec": map[string]any{"version": in.Target}})
+	return json.Marshal([]map[string]string{
+		{"op": "test", "path": "/spec/version", "value": s.Version},
+		{"op": "replace", "path": "/spec/version", "value": in.Target},
+	})
 }

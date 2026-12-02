@@ -21,6 +21,7 @@ func TestSupportedVersionsMatchTheCatalog(t *testing.T) {
 		components.CDI:         SupportedVersions.CDI,
 		components.KubeOVNCRDs: SupportedVersions.KubeOVNCRDs,
 		components.KubeOVN:     SupportedVersions.KubeOVN,
+		components.MultusCRD:   SupportedVersions.MultusCRD,
 		components.Multus:      SupportedVersions.Multus,
 	}
 	for key, got := range lists {
@@ -51,6 +52,7 @@ func TestHelmChartTemplatesMatchTheCatalog(t *testing.T) {
 		components.CDI:         "cdi-helmchart.yaml",
 		components.KubeOVNCRDs: "kube-ovn-crds-helmchart.yaml",
 		components.KubeOVN:     "kube-ovn.yaml",
+		components.MultusCRD:   "multus-crd-helmchart.yaml",
 		components.Multus:      "multus.yaml",
 	}
 	field := func(s, name string) string {
@@ -79,23 +81,6 @@ func TestHelmChartTemplatesMatchTheCatalog(t *testing.T) {
 		if got := field(s, "failurePolicy"); got != "abort" {
 			t.Errorf("%s: failurePolicy %q, want abort", file, got)
 		}
-	}
-
-	// multus-crd is not in the catalog. It takes the rke2-multus-crd chart
-	// from the repo of multus, at the multus target.
-	data, err := os.ReadFile("../manifests/manifests/multus-crd-helmchart.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := string(data)
-	if got, want := field(s, "repo"), components.MustGet(components.Multus).Repo; got != want {
-		t.Errorf("multus-crd-helmchart.yaml: spec.repo %q, want the multus repo %q", got, want)
-	}
-	if got := field(s, "chart"); got != "rke2-multus-crd" {
-		t.Errorf("multus-crd-helmchart.yaml: spec.chart %q, want rke2-multus-crd", got)
-	}
-	if got := field(s, "failurePolicy"); got != "abort" {
-		t.Errorf("multus-crd-helmchart.yaml: failurePolicy %q, want abort", got)
 	}
 }
 
@@ -129,5 +114,21 @@ func TestVendoredCatalogMatchesStabilizer(t *testing.T) {
 	}
 	if !reflect.DeepEqual(upstream.Components, vendored) {
 		t.Error("internal/components/stabilizer-components.json differs from the components block of " + path + ". Copy it again")
+	}
+}
+
+// TestStabilizerPinIsNotOlderThanTheCatalog fails when the stabilizer
+// release that new installs get is older than the release that the vendored
+// catalog came from (internal/components/stabilizer-components.version).
+// Such a box would run a stabilizer that does not know some components or
+// versions that ruddervirt-setup installs.
+func TestStabilizerPinIsNotOlderThanTheCatalog(t *testing.T) {
+	cmp, ok := CompareSemver(DefaultStabilizerVersion, components.CatalogSource())
+	if !ok {
+		t.Fatalf("cannot compare stabilizer pin %q with catalog source %q", DefaultStabilizerVersion, components.CatalogSource())
+	}
+	if cmp < 0 {
+		t.Errorf("default-versions.yaml pins stabilizer %s, older than %s, the release that stabilizer-components.json came from",
+			DefaultStabilizerVersion, components.CatalogSource())
 	}
 }

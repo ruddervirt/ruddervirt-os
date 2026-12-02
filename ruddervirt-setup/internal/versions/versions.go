@@ -2,7 +2,7 @@
 
 // Package versions parses and compares strict vMAJOR.MINOR.PATCH tags. It
 // also loads supported-versions.yaml. For KubeVirt, CDI, kube-ovn, and
-// Multus, that file is a copy of the version lists of the stabilizer catalog
+// Multus (and their CRD charts), that file is a copy of the version lists of the stabilizer catalog
 // (internal/components), and a test makes sure that the two agree. Those
 // versions are chart versions, so use components.ParseVersion for them, not
 // ParseSemver.
@@ -27,6 +27,7 @@ type supportedVersionsFile struct {
 	CDI         []string `yaml:"cdi"`
 	KubeOVNCRDs []string `yaml:"kubeovn_crds"`
 	KubeOVN     []string `yaml:"kubeovn"`
+	MultusCRD   []string `yaml:"multus_crd"`
 	Multus      []string `yaml:"multus"`
 }
 

@@ -413,9 +413,9 @@ func TestComponentPickersOfferOnlyNewerListedVersions(t *testing.T) {
 		{"versions.kubevirt", "1.9.1+fix.1", []string{"1.9.1+fix.1"}},
 		{"versions.cdi", "1.64.0", []string{"1.65.0", "1.64.0"}},
 		{"versions.kubeovn", "v1.15.32", []string{"v1.15.35", "v1.15.32"}},
-		{"versions.multus", "v4.3.017", []string{"4.3.204", "v4.3.118", "v4.3.017"}},
+		{"versions.multus", "v4.3.017", []string{"4.3.208", "4.3.204", "v4.3.118", "v4.3.017"}},
 		// The "+v" packaging of the target release moves to the plain chart.
-		{"versions.multus", "4.3.204+v1.3436", []string{"4.3.204", "4.3.204+v1.3436"}},
+		{"versions.multus", "4.3.204+v1.3436", []string{"4.3.208", "4.3.204", "4.3.204+v1.3436"}},
 	}
 	for _, c := range cases {
 		f := fieldByKey(t, c.key)

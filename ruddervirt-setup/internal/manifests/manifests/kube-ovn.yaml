@@ -20,7 +20,7 @@
 #                           not fail on them.
 #
 # The code uses this file only to create the HelmChart on a fresh install.
-# When the HelmChart exists, ruddervirt-setup sends a merge patch of
+# When the HelmChart exists, ruddervirt-setup sends a patch of
 # spec.version only. It never applies this file over it and never rewrites
 # its valuesContent, because stabilizer changes the same HelmChart.
 #
