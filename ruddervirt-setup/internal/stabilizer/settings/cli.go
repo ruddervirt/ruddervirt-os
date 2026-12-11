@@ -276,9 +276,10 @@ type StabilizerSettingsState struct {
 	JobActive bool
 
 	// AileronDisabled is true when none of the SETTING_* env vars for the
-	// aileron buildLimits and grading exist. When the aileron subchart is
-	// off, the `with` of helm skips those template blocks. Thus there is
-	// nothing to report for them, and the values are not real zeros.
+	// aileron settings (buildLimits, grading, clone, and overcommit) exist.
+	// When the aileron subchart is off, the `with` of helm skips those
+	// template blocks. Thus there is nothing to report for them, and the
+	// values are not real zeros.
 	// aileron_ui_enabled is different. It is always rendered, because it
 	// uses a `{{ and .Values.aileron.enabled ... }}` check and not `with`.
 	AileronDisabled bool
@@ -541,7 +542,15 @@ func applyStabilizerSettingsChanges(state *StabilizerSettingsState, setArgs []st
 			continue
 		}
 		if def.Component == "aileron" && def.Key != "aileron_ui_enabled" && state.AileronDisabled {
-			errs = append(errs, fmt.Sprintf("%s: the aileron subchart is disabled - enable it before changing build/grading limits", key))
+			errs = append(errs, fmt.Sprintf("%s: the aileron subchart is disabled - enable it before changing its settings", key))
+			continue
+		}
+		if _, present := state.AppliedEnv[def.Env]; !present {
+			// The running stabilizer does not render this setting, so the
+			// chart does not read the value. A write would have no effect,
+			// and the pruner of stabilizer can remove it later as
+			// undeclared. The TUI refuses the same case.
+			errs = append(errs, fmt.Sprintf("%s: no data (newer stabilizer?) - the running stabilizer does not report this setting, so this tool cannot change it", key))
 			continue
 		}
 		value, verr := ParseStabilizerSettingValue(def, raw)

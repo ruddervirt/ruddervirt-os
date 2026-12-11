@@ -49,19 +49,22 @@ func helmChartJSON(values map[string]any) string {
 // HELM_CHART_NAME. It is the steady starting state for most tests.
 func baseAppliedEnv() map[string]string {
 	return map[string]string{
-		"HELM_CHART_NAMESPACE":                    "kube-system",
-		"HELM_CHART_NAME":                         "stabilizer",
-		"SETTING_OLLAMA_ENABLED":                  "false",
-		"SETTING_AILERON_UI_ENABLED":              "true",
-		"SETTING_BUILD_MAX_CPU":                   "8",
-		"SETTING_BUILD_MAX_MEMORY":                "16Gi",
-		"SETTING_BUILD_MAX_DISK_SIZE":             "50Gi",
-		"SETTING_BUILD_MAX_DISK_COUNT":            "3",
-		"SETTING_BUILD_MAX_VM_COUNT":              "4",
-		"SETTING_GRADING_MAX_CONCURRENT":          "10",
-		"SETTING_WATCHDOG_ENABLED":                "true",
-		"SETTING_WATCHDOG_VM_TIMEOUT_MINUTES":     "43200",
-		"SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES": "120",
+		"HELM_CHART_NAMESPACE":                      "kube-system",
+		"HELM_CHART_NAME":                           "stabilizer",
+		"SETTING_COMPONENT_ADOPT_ENABLED":           "false",
+		"SETTING_AILERON_UI_ENABLED":                "true",
+		"SETTING_BUILD_MAX_CPU":                     "8",
+		"SETTING_BUILD_MAX_MEMORY":                  "16Gi",
+		"SETTING_BUILD_MAX_DISK_SIZE":               "50Gi",
+		"SETTING_BUILD_MAX_DISK_COUNT":              "3",
+		"SETTING_BUILD_MAX_VM_COUNT":                "4",
+		"SETTING_GRADING_MAX_CONCURRENT":            "10",
+		"SETTING_CLONE_MAX_CONCURRENT_PROVISIONING": "10",
+		"SETTING_CLONE_CPU_OVERCOMMIT":              "4",
+		"SETTING_CLONE_MEMORY_OVERCOMMIT":           "1",
+		"SETTING_WATCHDOG_ENABLED":                  "true",
+		"SETTING_WATCHDOG_VM_TIMEOUT_MINUTES":       "43200",
+		"SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES":   "120",
 	}
 }
 

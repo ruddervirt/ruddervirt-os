@@ -41,10 +41,14 @@
 #   path       dotted location under the HelmChart resource's spec.values.
 #   env        env var the chart renders so the agent can report what helm
 #              actually resolved for the running pod.
-#   type       bool | int | quantity. `quantity` is a Kubernetes resource
+#   type       bool | int | quantity | ratio. `quantity` is a Kubernetes resource
 #              quantity string such as "16Gi", validated with ParseQuantity.
-#   min/max    inclusive bounds for `int`. Sanity rails against a fat-fingered
-#              request, not policy.
+#              `ratio` is a decimal JSON number such as 1.25, with at most two
+#              digits after the decimal point. Aileron replaces an overcommit
+#              ratio below 1 with 1, so those settings have min 1.
+#   min/max    inclusive bounds for `int` (whole numbers) and `ratio` (decimal
+#              numbers). Sanity rails against a fat-fingered request, not
+#              policy.
 #   unlimited  the value meaning "no limit", when the setting has one. Note this
 #              is why request fields are POINTERS: for these, 0 (or "") is a
 #              deliberate choice, not "unset".
@@ -142,6 +146,61 @@ settings:
       machines drains in batches instead of booting every VM at once. Requests
       beyond the limit queue in FIFO order. Unlimited means a mass grade boots
       every VM at once, which is how you brown out a small cluster.
+
+  - key: clone_max_concurrent_provisioning
+    path: aileron.clone.maxConcurrentProvisioning
+    env: SETTING_CLONE_MAX_CONCURRENT_PROVISIONING
+    type: int
+    min: 0
+    max: 1000
+    unlimited: 0
+    default: 10
+    component: aileron
+    summary: Clones provisioning volumes concurrently cluster-wide.
+    detail: >-
+      A slot is held by a clone in the VolumeProvisioning phase. A clone over
+      the limit waits in the Queued phase in FIFO order, and its wait does not
+      count against the clone's timeout. Unlimited sends every clone of a burst
+      to the storage provisioner at once. On a provisioner that works through
+      PVCs slowly, clones at the back of that queue then fail on aileron's
+      pending-PVC timeout instead of waiting. Raise it on a zone whose storage
+      provisions quickly.
+
+  - key: clone_cpu_overcommit
+    path: aileron.overcommit.clone.cpuRatio
+    env: SETTING_CLONE_CPU_OVERCOMMIT
+    type: ratio
+    min: 1
+    max: 16
+    default: 4
+    component: aileron
+    summary: CPU overcommit ratio for clone VMs.
+    detail: >-
+      A clone VM keeps its declared vCPU count. The scheduler reserves the
+      declared count divided by this ratio, with a floor of 50m per VM. 1
+      reserves the full count. A higher ratio fits more clones on a node, and
+      they then compete for CPU under load. Raise it toward 8 only after you
+      watch the real load. The ratio applies when a clone is created, so
+      existing templates use a new value without a rebuild.
+
+  - key: clone_memory_overcommit
+    path: aileron.overcommit.clone.memoryRatio
+    env: SETTING_CLONE_MEMORY_OVERCOMMIT
+    type: ratio
+    min: 1
+    max: 1.5
+    default: 1
+    component: aileron
+    summary: Memory overcommit ratio for clone VMs.
+    detail: >-
+      A clone VM keeps its declared guest memory. The scheduler reserves the
+      declared memory divided by this ratio. 1 reserves all of it and turns
+      overcommit off. VM pods have no memory limit, so a guest can use more
+      than its reservation. If a node runs out of memory, the kubelet evicts
+      (kills) clone VMs first. KubeVirt has no ballooning, so guests do not
+      give memory back. Above about 1.25, the nodes need KSM and node reserves
+      (system-reserved, kube-reserved), which can only be set on the box. The
+      ratio applies when a clone is created, like the CPU ratio.
 
   - key: component_adopt_enabled
     path: componentUpgrade.adopt

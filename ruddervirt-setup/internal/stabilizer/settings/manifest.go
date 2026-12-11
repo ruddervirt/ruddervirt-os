@@ -11,6 +11,7 @@ package settings
 import (
 	_ "embed"
 	"fmt"
+	"math"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -31,7 +32,7 @@ import (
 // default-versions.yaml uses the same pattern.
 //
 // Use this file for all settings. Do not put the list of settings in code
-// anywhere else. There are 11 settings now, and there will be more. A list
+// anywhere else. There are 14 settings now, and there will be more. A list
 // in code does not get the new settings, and then the writers (this tool,
 // the cloud UI, and the Go handler of stabilizer) do not agree about which
 // settings exist.
@@ -47,7 +48,7 @@ const ReleaseRestartWarning = "This change restarts the full release: stabilizer
 //go:embed stabilizer-settings.yaml
 var stabilizerSettingsYAML []byte
 
-// StabilizerSettingType is one of the three value shapes of a setting. It is
+// StabilizerSettingType is one of the four value shapes of a setting. It is
 // a copy of settings.Type of stabilizer.
 type StabilizerSettingType string
 
@@ -55,7 +56,16 @@ const (
 	StabilizerSettingBool     StabilizerSettingType = "bool"
 	StabilizerSettingInt      StabilizerSettingType = "int"
 	StabilizerSettingQuantity StabilizerSettingType = "quantity"
+	// StabilizerSettingRatio is a decimal number such as 1.25. It goes into
+	// spec.values as a JSON number, with at most StabilizerSettingRatioDecimals
+	// digits after the decimal point.
+	StabilizerSettingRatio StabilizerSettingType = "ratio"
 )
+
+// StabilizerSettingRatioDecimals is the most digits that a ratio can have
+// after the decimal point. It is a copy of settings.RatioDecimals of
+// stabilizer.
+const StabilizerSettingRatioDecimals = 2
 
 // StabilizerSettingDef is one entry from stabilizer-settings.yaml. The field
 // names and shapes are exact copies of internal/settings.Setting of
@@ -69,13 +79,17 @@ const (
 // with a zero value still gives a field that is not nil. A key that is
 // missing gives nil. Callers need this difference. "unlimited" is a choice
 // that a setting offers or does not offer. It never means "not set".
+//
+// Min and Max are float64 because a ratio has decimal bounds (for example
+// max: 1.5). For an int setting, init() makes sure that they are whole
+// numbers.
 type StabilizerSettingDef struct {
 	Key       string                `yaml:"key"`
 	Path      string                `yaml:"path"`
 	Env       string                `yaml:"env"`
 	Type      StabilizerSettingType `yaml:"type"`
-	Min       int                   `yaml:"min"`
-	Max       int                   `yaml:"max"`
+	Min       float64               `yaml:"min"`
+	Max       float64               `yaml:"max"`
 	Unlimited any                   `yaml:"unlimited"`
 	Default   any                   `yaml:"default"`
 	Component string                `yaml:"component"`
@@ -106,8 +120,15 @@ var (
 )
 
 func init() {
+	StabilizerSettingDefs, stabilizerSettingDefsByKey = parseStabilizerSettings(stabilizerSettingsYAML)
+}
+
+// parseStabilizerSettings parses and checks a settings manifest. It panics
+// if the manifest is not valid. It is separate from init() so that the tests
+// can give it a manifest that is not valid.
+func parseStabilizerSettings(data []byte) ([]StabilizerSettingDef, map[string]StabilizerSettingDef) {
 	var f stabilizerSettingsFile
-	if err := yaml.Unmarshal(stabilizerSettingsYAML, &f); err != nil {
+	if err := yaml.Unmarshal(data, &f); err != nil {
 		panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml failed to parse: %v", err))
 	}
 	if len(f.Settings) == 0 {
@@ -127,12 +148,24 @@ func init() {
 			panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q has unknown component %q", d.Key, d.Component))
 		}
 		switch d.Type {
-		case StabilizerSettingBool, StabilizerSettingInt, StabilizerSettingQuantity:
+		case StabilizerSettingBool, StabilizerSettingQuantity:
+		case StabilizerSettingInt:
+			if d.Max <= d.Min {
+				panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q has max <= min (%g <= %g)", d.Key, d.Max, d.Min))
+			}
+			if d.Min != math.Trunc(d.Min) || d.Max != math.Trunc(d.Max) {
+				panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q is an int and needs whole-number min/max (got %g and %g)", d.Key, d.Min, d.Max))
+			}
+		case StabilizerSettingRatio:
+			if d.Max <= d.Min {
+				panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q has max <= min (%g <= %g)", d.Key, d.Max, d.Min))
+			}
+			// A ratio divides a declared resource, so it must be positive.
+			if d.Min <= 0 {
+				panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q is a ratio and needs min > 0 (got %g)", d.Key, d.Min))
+			}
 		default:
 			panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q has unknown type %q", d.Key, d.Type))
-		}
-		if d.Type == StabilizerSettingInt && d.Max <= d.Min {
-			panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: setting %q has max <= min (%d <= %d)", d.Key, d.Max, d.Min))
 		}
 		if _, dup := byKey[d.Key]; dup {
 			panic(fmt.Sprintf("ruddervirt-setup/internal/stabilizer/settings/stabilizer-settings.yaml: duplicate setting key %q", d.Key))
@@ -140,8 +173,7 @@ func init() {
 		byKey[d.Key] = d
 	}
 
-	StabilizerSettingDefs = f.Settings
-	stabilizerSettingDefsByKey = byKey
+	return f.Settings, byKey
 }
 
 // StabilizerSettingByKey finds a setting by its wire key (for example

@@ -2,7 +2,10 @@
 
 package settings
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseStabilizerSettingValue_Bool(t *testing.T) {
 	d, _ := StabilizerSettingByKey("watchdog_enabled")
@@ -120,6 +123,58 @@ func TestParseStabilizerSettingValue_QuantityTooLong(t *testing.T) {
 	}
 }
 
+func TestParseStabilizerSettingValue_Ratio(t *testing.T) {
+	cpu, _ := StabilizerSettingByKey("clone_cpu_overcommit")    // min 1, max 16
+	mem, _ := StabilizerSettingByKey("clone_memory_overcommit") // min 1, max 1.5
+	cases := []struct {
+		def     StabilizerSettingDef
+		raw     string
+		want    float64
+		wantErr bool
+	}{
+		{cpu, "4", 4, false},
+		{cpu, "1.25", 1.25, false},
+		{cpu, " 2.5 ", 2.5, false},
+		{cpu, "1", 1, false},
+		{cpu, "16", 16, false},
+		{mem, "1.5", 1.5, false},
+		{mem, "1.1", 1.1, false}, // 1.1*100 is not a whole number in binary
+		{cpu, "0.5", 0, true},
+		{cpu, "0", 0, true},
+		{cpu, "17", 0, true},
+		{mem, "1.6", 0, true},
+		{cpu, "1.255", 0, true},
+		{cpu, "NaN", 0, true},
+		{cpu, "Inf", 0, true},
+		{cpu, "abc", 0, true},
+		{cpu, "", 0, true},
+		{cpu, "unlimited", 0, true},
+	}
+	for _, c := range cases {
+		got, err := ParseStabilizerSettingValue(c.def, c.raw)
+		if (err != nil) != c.wantErr {
+			t.Errorf("ParseStabilizerSettingValue(%s, %q) err = %v, wantErr %v", c.def.Key, c.raw, err, c.wantErr)
+			continue
+		}
+		if c.wantErr {
+			continue
+		}
+		if f, ok := got.(float64); !ok || f != c.want {
+			t.Errorf("ParseStabilizerSettingValue(%s, %q) = %v (%T), want float64 %v", c.def.Key, c.raw, got, got, c.want)
+		}
+	}
+
+	if _, err := ParseStabilizerSettingValue(cpu, "unlimited"); err == nil || !strings.Contains(err.Error(), `has no "unlimited" value`) {
+		t.Errorf("unlimited error = %v, want the \"has no unlimited value\" error", err)
+	}
+	if _, err := ParseStabilizerSettingValue(cpu, "20"); err == nil || err.Error() != "clone_cpu_overcommit must be between 1 and 16, got 20" {
+		t.Errorf("bounds error = %v", err)
+	}
+	if _, err := ParseStabilizerSettingValue(cpu, "1.255"); err == nil || err.Error() != "clone_cpu_overcommit may have at most 2 digits after the decimal point, got 1.255" {
+		t.Errorf("decimals error = %v", err)
+	}
+}
+
 func TestStabilizerSettingValuesEqual(t *testing.T) {
 	memDef, _ := StabilizerSettingByKey("build_max_memory")
 	if !StabilizerSettingValuesEqual(memDef, "1Gi", "1024Mi") {
@@ -158,6 +213,13 @@ func TestFormatStabilizerSettingValue(t *testing.T) {
 		t.Errorf("FormatStabilizerSettingValue(\"\") = %q, want annotated as unlimited", got)
 	}
 
+	ratioDef, _ := StabilizerSettingByKey("clone_memory_overcommit")
+	for v, want := range map[float64]string{4: "4", 1.25: "1.25", 1.1: "1.1"} {
+		if got := FormatStabilizerSettingValue(ratioDef, v); got != want {
+			t.Errorf("FormatStabilizerSettingValue(%v) = %q, want %q", v, got, want)
+		}
+	}
+
 	watchdogDef, _ := StabilizerSettingByKey("watchdog_vm_timeout_minutes")
 	if got := FormatStabilizerSettingValue(watchdogDef, 0); got != "0" {
 		t.Errorf("FormatStabilizerSettingValue(0) for a setting with no unlimited = %q, want unannotated \"0\"", got)
@@ -184,5 +246,25 @@ func TestCoerceJSONValue(t *testing.T) {
 	memDef, _ := StabilizerSettingByKey("build_max_memory")
 	if v, ok := CoerceJSONValue(memDef, "16Gi"); !ok || v != "16Gi" {
 		t.Errorf("CoerceJSONValue(16Gi) = %v, %v, want 16Gi, true", v, ok)
+	}
+
+	ratioDef, _ := StabilizerSettingByKey("clone_cpu_overcommit")
+	for _, raw := range []any{float64(6), int(6)} {
+		v, ok := CoerceJSONValue(ratioDef, raw)
+		if !ok || v != float64(6) {
+			t.Errorf("CoerceJSONValue(ratio, %v (%T)) = %v (%T), %v, want float64 6, true", raw, raw, v, v, ok)
+		}
+	}
+	if v, ok := CoerceJSONValue(ratioDef, 2.5); !ok || v != 2.5 {
+		t.Errorf("CoerceJSONValue(ratio, 2.5) = %v, %v, want 2.5, true", v, ok)
+	}
+	if _, ok := CoerceJSONValue(ratioDef, "6"); ok {
+		t.Error("want ok=false for a string where a ratio is expected")
+	}
+	// A declared whole number equals the parsed request for the same value.
+	declared, _ := CoerceJSONValue(ratioDef, int(6))
+	requested, _ := ParseStabilizerSettingValue(ratioDef, "6")
+	if !StabilizerSettingValuesEqual(ratioDef, declared, requested) {
+		t.Error("declared 6 and requested 6 should compare equal")
 	}
 }

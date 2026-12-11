@@ -54,19 +54,22 @@ func helmChartJSONFull(version, chart, valuesContent string, values map[string]a
 // HELM_CHART_NAME. It is the steady starting state for most tests.
 func baseAppliedEnv() map[string]string {
 	return map[string]string{
-		"HELM_CHART_NAMESPACE":                    "kube-system",
-		"HELM_CHART_NAME":                         "stabilizer",
-		"SETTING_COMPONENT_ADOPT_ENABLED":         "false",
-		"SETTING_AILERON_UI_ENABLED":              "true",
-		"SETTING_BUILD_MAX_CPU":                   "8",
-		"SETTING_BUILD_MAX_MEMORY":                "16Gi",
-		"SETTING_BUILD_MAX_DISK_SIZE":             "50Gi",
-		"SETTING_BUILD_MAX_DISK_COUNT":            "3",
-		"SETTING_BUILD_MAX_VM_COUNT":              "4",
-		"SETTING_GRADING_MAX_CONCURRENT":          "10",
-		"SETTING_WATCHDOG_ENABLED":                "true",
-		"SETTING_WATCHDOG_VM_TIMEOUT_MINUTES":     "43200",
-		"SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES": "120",
+		"HELM_CHART_NAMESPACE":                      "kube-system",
+		"HELM_CHART_NAME":                           "stabilizer",
+		"SETTING_COMPONENT_ADOPT_ENABLED":           "false",
+		"SETTING_AILERON_UI_ENABLED":                "true",
+		"SETTING_BUILD_MAX_CPU":                     "8",
+		"SETTING_BUILD_MAX_MEMORY":                  "16Gi",
+		"SETTING_BUILD_MAX_DISK_SIZE":               "50Gi",
+		"SETTING_BUILD_MAX_DISK_COUNT":              "3",
+		"SETTING_BUILD_MAX_VM_COUNT":                "4",
+		"SETTING_GRADING_MAX_CONCURRENT":            "10",
+		"SETTING_CLONE_MAX_CONCURRENT_PROVISIONING": "10",
+		"SETTING_CLONE_CPU_OVERCOMMIT":              "4",
+		"SETTING_CLONE_MEMORY_OVERCOMMIT":           "1",
+		"SETTING_WATCHDOG_ENABLED":                  "true",
+		"SETTING_WATCHDOG_VM_TIMEOUT_MINUTES":       "43200",
+		"SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES":   "120",
 	}
 }
 
@@ -383,6 +386,68 @@ func TestApplyStabilizerSettingsChanges(t *testing.T) {
 		})
 		if code == 0 {
 			t.Error("want a non-zero exit code")
+		}
+	})
+
+	t.Run("setting absent from the applied env is refused (older stabilizer)", func(t *testing.T) {
+		state := newState()
+		delete(state.AppliedEnv, "SETTING_CLONE_CPU_OVERCOMMIT")
+		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+			if exectest.CmdContains(name, args, "patch") {
+				t.Fatal("must not patch a setting that the running stabilizer does not render")
+			}
+			return exectest.Outcome{}
+		}}
+		var code int
+		exectest.WithFakeRunner(r, func() {
+			code = applyStabilizerSettingsChanges(state, []string{"clone_cpu_overcommit=6"}, true)
+		})
+		if code == 0 {
+			t.Error("want a non-zero exit code")
+		}
+	})
+
+	t.Run("ratio at its applied default is skipped with no patch", func(t *testing.T) {
+		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+			if exectest.CmdContains(name, args, "patch") {
+				t.Fatal("must not patch a ratio that is already applied")
+			}
+			return exectest.Outcome{}
+		}}
+		var code int
+		exectest.WithFakeRunner(r, func() {
+			code = applyStabilizerSettingsChanges(newState(), []string{"clone_cpu_overcommit=4"}, true)
+		})
+		if code != 0 {
+			t.Errorf("code = %d, want 0 for a no-op", code)
+		}
+	})
+
+	t.Run("ratio is written as a JSON number", func(t *testing.T) {
+		var patchArg string
+		r := &exectest.FakeRunner{Respond: func(name string, args []string) exectest.Outcome {
+			if exectest.CmdContains(name, args, "patch", "helmchart.helm.cattle.io", "stabilizer") {
+				for i, a := range args {
+					if a == "-p" && i+1 < len(args) {
+						patchArg = args[i+1]
+					}
+				}
+				return exectest.Outcome{Out: []byte("helmchart.helm.cattle.io/stabilizer patched")}
+			}
+			return exectest.Outcome{}
+		}}
+		var code int
+		exectest.WithFakeRunner(r, func() {
+			code = applyStabilizerSettingsChanges(newState(), []string{"clone_memory_overcommit=1.1", "clone_cpu_overcommit=6"}, true)
+		})
+		if code != 0 {
+			t.Fatalf("code = %d, want 0", code)
+		}
+		if !strings.Contains(patchArg, `"memoryRatio":1.1`) {
+			t.Errorf("patch = %s, want it to contain \"memoryRatio\":1.1", patchArg)
+		}
+		if !strings.Contains(patchArg, `"cpuRatio":6`) || strings.Contains(patchArg, `"cpuRatio":6.0`) {
+			t.Errorf("patch = %s, want a whole ratio written as \"cpuRatio\":6", patchArg)
 		}
 	})
 

@@ -54,8 +54,8 @@ func ParseStabilizerSettingValue(d StabilizerSettingDef, raw string) (any, error
 		if err != nil {
 			return nil, fmt.Errorf("%s must be an integer, got %q", d.Key, raw)
 		}
-		if n < d.Min || n > d.Max {
-			return nil, fmt.Errorf("%s must be between %d and %d, got %d", d.Key, d.Min, d.Max, n)
+		if float64(n) < d.Min || float64(n) > d.Max {
+			return nil, fmt.Errorf("%s must be between %g and %g, got %d", d.Key, d.Min, d.Max, n)
 		}
 		return n, nil
 
@@ -74,6 +74,23 @@ func ParseStabilizerSettingValue(d StabilizerSettingDef, raw string) (any, error
 			return nil, fmt.Errorf("%s must be a Kubernetes quantity such as \"16Gi\" (or \"unlimited\"), got %q", d.Key, q)
 		}
 		return q, nil
+
+	case StabilizerSettingRatio:
+		// The same rules as the TypeRatio case of validateSetting in
+		// stabilizer.
+		f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be a number, got %q", d.Key, raw)
+		}
+		// ParseFloat accepts "NaN" and "Inf", and NaN fails every
+		// comparison below.
+		if math.IsNaN(f) || math.IsInf(f, 0) || f < d.Min || f > d.Max {
+			return nil, fmt.Errorf("%s must be between %g and %g, got %g", d.Key, d.Min, d.Max, f)
+		}
+		if !hasAtMostDecimals(f, StabilizerSettingRatioDecimals) {
+			return nil, fmt.Errorf("%s may have at most %d digits after the decimal point, got %g", d.Key, StabilizerSettingRatioDecimals, f)
+		}
+		return f, nil
 
 	default:
 		return nil, fmt.Errorf("%s has unknown type %q", d.Key, d.Type)
@@ -108,9 +125,31 @@ func CoerceJSONValue(d StabilizerSettingDef, raw any) (any, bool) {
 	case StabilizerSettingQuantity:
 		s, ok := raw.(string)
 		return s, ok
+	case StabilizerSettingRatio:
+		// A whole-number ratio is still a float64, so that 6 from the
+		// resource compares equal to a request for 6.
+		switch n := raw.(type) {
+		case float64:
+			return n, true
+		case int:
+			return float64(n), true
+		default:
+			return nil, false
+		}
 	default:
 		return nil, false
 	}
+}
+
+// hasAtMostDecimals reports whether f, written in its shortest decimal form,
+// has at most n digits after the decimal point. It is an exact copy of
+// hasAtMostDecimals in internal/handler/upgrade.go of stabilizer. It counts
+// on the text, not on f*10^n, because 1.1*100 is 110.00000000000001 in
+// binary.
+func hasAtMostDecimals(f float64, n int) bool {
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	dot := strings.IndexByte(s, '.')
+	return dot < 0 || len(s)-dot-1 <= n
 }
 
 // StabilizerSettingValuesEqual reports whether a and b are the same setting
@@ -154,6 +193,8 @@ func FormatStabilizerSettingValue(d StabilizerSettingDef, value any) string {
 		s = strconv.FormatBool(v)
 	case int:
 		s = strconv.Itoa(v)
+	case float64:
+		s = strconv.FormatFloat(v, 'f', -1, 64)
 	case string:
 		if v == "" {
 			s = `""`

@@ -2,11 +2,14 @@
 
 package settings
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStabilizerSettingDefsLoaded(t *testing.T) {
-	if len(StabilizerSettingDefs) != 11 {
-		t.Fatalf("got %d settings, want 11 (the vendored stabilizer-settings.yaml)", len(StabilizerSettingDefs))
+	if len(StabilizerSettingDefs) != 14 {
+		t.Fatalf("got %d settings, want 14 (the vendored stabilizer-settings.yaml)", len(StabilizerSettingDefs))
 	}
 
 	want := []struct {
@@ -24,6 +27,9 @@ func TestStabilizerSettingDefsLoaded(t *testing.T) {
 		{"build_max_disk_count", "aileron.buildLimits.maxDiskCount", "SETTING_BUILD_MAX_DISK_COUNT", StabilizerSettingInt, "aileron", true},
 		{"build_max_vm_count", "aileron.buildLimits.maxVMCount", "SETTING_BUILD_MAX_VM_COUNT", StabilizerSettingInt, "aileron", true},
 		{"grading_max_concurrent", "aileron.grading.maxConcurrent", "SETTING_GRADING_MAX_CONCURRENT", StabilizerSettingInt, "aileron", true},
+		{"clone_max_concurrent_provisioning", "aileron.clone.maxConcurrentProvisioning", "SETTING_CLONE_MAX_CONCURRENT_PROVISIONING", StabilizerSettingInt, "aileron", true},
+		{"clone_cpu_overcommit", "aileron.overcommit.clone.cpuRatio", "SETTING_CLONE_CPU_OVERCOMMIT", StabilizerSettingRatio, "aileron", false},
+		{"clone_memory_overcommit", "aileron.overcommit.clone.memoryRatio", "SETTING_CLONE_MEMORY_OVERCOMMIT", StabilizerSettingRatio, "aileron", false},
 		{"watchdog_enabled", "watchdog.enabled", "SETTING_WATCHDOG_ENABLED", StabilizerSettingBool, "stabilizer", false},
 		{"watchdog_vm_timeout_minutes", "watchdog.vmTimeoutMinutes", "SETTING_WATCHDOG_VM_TIMEOUT_MINUTES", StabilizerSettingInt, "stabilizer", false},
 		{"watchdog_max_vm_runtime_minutes", "watchdog.maxVMRuntimeMinutes", "SETTING_WATCHDOG_MAX_VM_RUNTIME_MINUTES", StabilizerSettingInt, "stabilizer", false},
@@ -63,8 +69,52 @@ func TestStabilizerSettingDefsLoaded(t *testing.T) {
 	for _, key := range []string{"watchdog_vm_timeout_minutes", "watchdog_max_vm_runtime_minutes"} {
 		d, _ := StabilizerSettingByKey(key)
 		if d.Min != 1 {
-			t.Errorf("%s: Min = %d, want 1", key, d.Min)
+			t.Errorf("%s: Min = %g, want 1", key, d.Min)
 		}
+	}
+
+	// The ratios have min 1, because aileron replaces a ratio below 1 with
+	// 1 and reports no error.
+	ratios := []struct {
+		key      string
+		min, max float64
+	}{
+		{"clone_cpu_overcommit", 1, 16},
+		{"clone_memory_overcommit", 1, 1.5},
+	}
+	for _, w := range ratios {
+		d, _ := StabilizerSettingByKey(w.key)
+		if d.Min != w.min || d.Max != w.max {
+			t.Errorf("%s: bounds = [%g, %g], want [%g, %g]", w.key, d.Min, d.Max, w.min, w.max)
+		}
+	}
+}
+
+func TestParseStabilizerSettingsPanics(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"ratio with min 0", "type: ratio\n    min: 0\n    max: 4", "needs min > 0"},
+		{"ratio with max <= min", "type: ratio\n    min: 2\n    max: 2", "max <= min"},
+		{"int with a decimal max", "type: int\n    min: 0\n    max: 1.5", "whole-number"},
+		{"unknown type", "type: float", "unknown type"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			yml := "settings:\n  - key: k\n    path: a.b\n    env: SETTING_K\n    component: aileron\n    summary: s\n    " + c.body + "\n"
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatal("parseStabilizerSettings did not panic")
+				}
+				if msg, _ := r.(string); !strings.Contains(msg, c.want) {
+					t.Errorf("panic = %v, want it to contain %q", r, c.want)
+				}
+			}()
+			parseStabilizerSettings([]byte(yml))
+		})
 	}
 }
 
